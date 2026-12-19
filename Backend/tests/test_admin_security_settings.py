@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
+import pyotp
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -90,6 +91,49 @@ class AdminSecuritySettingsTests(unittest.TestCase):
             json={"security": values},
         )
 
+    def test_put_payment_settings_preserves_omitted_refund_and_security_values(self):
+        stored_payment = json.loads(json.dumps(main_module.PAYMENT_SETTINGS_SCHEMA))
+        stored_payment.update({
+            "enableOnlinePayment": True,
+            "refundsEnabled": False,
+            "refundPolicy": "Automatic",
+            "maximumRefund": "50%",
+        })
+        stored_payment["security"].update({
+            "automaticVerification": True,
+            "duplicateTransactionProtection": False,
+            "adminApprovalForRefunds": False,
+            "auditLogging": True,
+        })
+        stored_payment["commission"]["commission_rate"] = "2.5"
+        self.db.add(SystemSetting(key="payment", value=json.dumps(stored_payment)))
+        self.db.commit()
+
+        response = self.client.put(
+            "/api/admin/settings",
+            headers={"Authorization": "Bearer security-settings-session"},
+            json={
+                "payment": {
+                    "enableOnlinePayment": False,
+                    "security": {"automaticVerification": False},
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payment = response.json()["settings"]["payment"]
+        self.assertFalse(payment["enableOnlinePayment"])
+        self.assertFalse(payment["refundsEnabled"])
+        self.assertEqual(payment["refundPolicy"], "Automatic")
+        self.assertEqual(payment["maximumRefund"], "50%")
+        self.assertFalse(payment["security"]["automaticVerification"])
+        self.assertFalse(payment["security"]["duplicateTransactionProtection"])
+        self.assertFalse(payment["security"]["adminApprovalForRefunds"])
+        self.assertEqual(payment["commission"]["commission_rate"], "2.5")
+
+        persisted = self.db.query(SystemSetting).filter_by(key="payment").one()
+        self.assertEqual(json.loads(persisted.value)["maximumRefund"], "50%")
+
     def test_patch_security_settings_persists_and_reloads_values(self):
         patched = self.patch_security({
             "requireStudentVerification": False,
@@ -121,7 +165,7 @@ class AdminSecuritySettingsTests(unittest.TestCase):
 
     def test_security_two_factor_setting_saves_to_database_and_reloads_from_database(self):
         self.admin.two_factor_enabled = True
-        self.admin.two_factor_secret = main_module._encrypt_totp_secret("JBSWY3DPEHPK3PXP")
+        self.admin.two_factor_secret = main_module._encrypt_totp_secret(pyotp.random_base32())
         self.db.commit()
 
         saved = self.save_security(False)
@@ -160,7 +204,7 @@ class AdminSecuritySettingsTests(unittest.TestCase):
         )
 
         self.admin.two_factor_enabled = True
-        self.admin.two_factor_secret = main_module._encrypt_totp_secret("JBSWY3DPEHPK3PXP")
+        self.admin.two_factor_secret = main_module._encrypt_totp_secret(pyotp.random_base32())
         self.db.commit()
         accepted = self.save_security(True)
 

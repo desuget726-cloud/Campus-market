@@ -213,15 +213,15 @@ class ProductOwnershipTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual([product["title"] for product in response.json()], ["Visible listing"])
 
-    def test_default_product_listing_limit_is_twelve(self):
-        for index in range(15):
+    def test_default_product_listing_limit_is_twenty_four(self):
+        for index in range(30):
             self.add_product(self.seller.student_id, f"Additional listing {index}")
         self.db.commit()
 
         response = self.client.get("/api/products")
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(len(response.json()), 12)
+        self.assertEqual(len(response.json()), 24)
 
     def test_search_results_exclude_owner_products(self):
         own_match = self.add_product(
@@ -424,11 +424,10 @@ class ProductOwnershipTests(unittest.TestCase):
 
         main_module.app.dependency_overrides[main_module.get_db] = override_get_db
         try:
-            with TestClient(main_module.app) as client:
-                response = client.get(
-                    f"/api/products/{self.buyers_product.id}",
-                    headers={"Origin": "http://localhost:5173"},
-                )
+            response = self.client.get(
+                f"/api/products/{self.buyers_product.id}",
+                headers={"Origin": "http://localhost:5173"},
+            )
         finally:
             if previous_override is None:
                 main_module.app.dependency_overrides.pop(main_module.get_db, None)
@@ -450,14 +449,15 @@ class ProductOwnershipTests(unittest.TestCase):
             raise RuntimeError("intentional unhandled test exception")
 
         main_module.app.dependency_overrides[main_module.get_db] = failing_get_db
+        client = TestClient(main_module.app, raise_server_exceptions=False)
         try:
             with self.assertLogs(level="ERROR"):
-                with TestClient(main_module.app, raise_server_exceptions=False) as client:
-                    response = client.get(
-                        f"/api/products/{self.buyers_product.id}",
-                        headers={"Origin": "http://localhost:5173"},
-                    )
+                response = client.get(
+                    f"/api/products/{self.buyers_product.id}",
+                    headers={"Origin": "http://localhost:5173"},
+                )
         finally:
+            client.close()
             if previous_override is None:
                 main_module.app.dependency_overrides.pop(main_module.get_db, None)
             else:
@@ -706,7 +706,8 @@ class ProductOwnershipTests(unittest.TestCase):
         self.assertEqual(detail["views"], self.buyers_product.views)
 
     def test_owner_cannot_pay_for_own_product(self):
-        payload = main_module.ProductPaymentRequest(password="test-password", quantity=1)
+        self.buyer.is_verified = True
+        payload = main_module.ProductPaymentRequest(pin="1234", quantity=1)
         with patch.object(main_module, "_student_from_authorization", return_value=self.buyer):
             with self.assertRaises(HTTPException) as error:
                 main_module.pay_for_product(
@@ -728,6 +729,7 @@ class ProductOwnershipTests(unittest.TestCase):
                 )
 
         self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(error.exception.detail, "You cannot buy your own listing.")
 
     def test_owner_cannot_start_chat_about_own_product(self):
         request = main_module.ChatInitiateRequest(

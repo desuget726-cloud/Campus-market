@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
 import ForgotPasswordModal from './ForgotPasswordModal';
 import AuthInfoModal from './AuthInfoModal';
 import { useLanguage } from '../../context/LanguageContext';
@@ -35,7 +34,7 @@ function getOAuthSessionToken(callbackUrl) {
   }
 }
 
-function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredMessage = '' }) {
+function LoginForm({ onLoginSuccess, onToggleRegister, sessionExpiredMessage = '' }) {
   const { t } = useLanguage();
   const [formData, setFormData] = useState({ studentId: '', password: '' });
   const [error, setError] = useState('');
@@ -527,25 +526,45 @@ function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredM
   return (
     <>
       <div className="login-page-shell">
-        <div className="login-decor login-shape-top" />
-        <div className="login-decor login-shape-left" />
-        <div className="login-decor login-shape-right" />
-        <div className="login-decor login-shape-bottom" />
+        <main className="login-stage">
+          <div className="login-split-card">
+            <aside className="login-showcase" aria-label="Your Campus Marketplace">
+              <img src="/images/auth/campus-study.jpg" alt="Students sharing a table with laptops and study materials" fetchPriority="high" />
+              <a href="/" className="login-brand login-showcase-brand" aria-label="UniXchange home">
+                <img src={logs} alt="" className="login-brand-logo" />
+                <span className="login-brand-name">UniXchange</span>
+              </a>
+              <div className="login-showcase-copy">
+                <p>Your Campus Marketplace</p>
+                <div className="login-showcase-heading">
+                  <h2><span>Smart Deals for</span><span>UniXchange Life</span></h2>
+                  <span className="login-trade-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path d="M7 7h11l-3-3m2 13H6l3 3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M18 7a7 7 0 0 1 1 9M6 17a7 7 0 0 1-1-9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                    </svg>
+                  </span>
+                </div>
+              </div>
+            </aside>
 
-        <header className="login-brand" aria-label="UniXchange logo and brand">
-          <img src={logs} alt="UniXchange logo" className="login-brand-logo" />
-          <span className="login-brand-name">UniXchange</span>
-        </header>
-
-        <main className="login-card-shell">
-          <div className="login-card">
-            <button type="button" className="login-back-button" onClick={onCancel}>
-              <ArrowLeft aria-hidden="true" />
-              <span>Back</span>
-            </button>
+            <section className="login-form-panel">
+              <div className="login-form-topline">
+                <a href="/" className="login-brand login-mobile-brand" aria-label="UniXchange home">
+                  <img src={logs} alt="" className="login-brand-logo" />
+                  <span className="login-brand-name">UniXchange</span>
+                </a>
+                <button type="button" onClick={() => setShowHelp(true)} className="login-help-link">Need help?</button>
+              </div>
+              <div className="login-card-wrap">
+                <span className="login-card-shape login-card-shape-top" aria-hidden="true" />
+                <span className="login-card-shape login-card-shape-left" aria-hidden="true" />
+                <span className="login-card-shape login-card-shape-right" aria-hidden="true" />
+                <span className="login-card-shape login-card-shape-bottom" aria-hidden="true" />
+                <div className="login-form-content">
             <header className="login-header">
               <h1>Welcome Back,</h1>
-              <p>Sign in to your UniXchange account.</p>
+              <p>Sign in to your UniXchange account to browse deals, manage orders, and trade safely.</p>
             </header>
 
             {error && (
@@ -747,6 +766,7 @@ function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredM
               <>
                 <form onSubmit={handleSubmit} className="login-form">
                   <div className="login-field-group">
+                    <label htmlFor="studentId">Username or Email</label>
                     <input
                       id="studentId"
                       name="studentId"
@@ -759,6 +779,7 @@ function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredM
                   </div>
 
                   <div className="login-field-group login-password-row">
+                    <label htmlFor="password">Password</label>
                     <input
                       id="password"
                       name="password"
@@ -793,7 +814,7 @@ function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredM
                 </div>
 
                 <div className="login-divider">
-                  <span>OR</span>
+                  <span>or continue with</span>
                 </div>
 
                 <div className="login-socials">
@@ -821,10 +842,12 @@ function LoginForm({ onLoginSuccess, onToggleRegister, onCancel, sessionExpiredM
                 </div>
               </>
             )}
+                </div>
+              </div>
+              <footer className="login-footer">© All rights reserved by UniXchange</footer>
+            </section>
           </div>
         </main>
-
-        <footer className="login-footer">© All rights reserved by UniXchange</footer>
       </div>
 
       {(showTerms || showPrivacy || showHelp) && (

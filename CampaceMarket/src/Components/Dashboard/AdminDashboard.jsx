@@ -107,7 +107,6 @@ const SETTINGS_TOGGLE_PATHS = {
   'Auto Hide Sold': 'productSettings.autoHideSold',
   'Enable AI': 'aiSettings.enableAI',
   'Enable Online Payment': 'paymentSettings.enableOnlinePayment',
-  'Refunds Enabled': 'paymentSettings.refundsEnabled',
   'Enable platform commission': 'paymentSettings.commission.commission_enabled',
   'Email Notifications': 'notificationSettings.emailNotifs',
   'Order Notifications': 'notificationSettings.orderNotifs',
@@ -128,13 +127,25 @@ const SETTINGS_TOGGLE_PATHS = {
   'Maintenance Mode': 'maintenanceSettings.maintenanceMode',
 };
 
+const omitRefundSettings = (paymentSettings = {}) => {
+  const settings = { ...paymentSettings };
+  delete settings.refundsEnabled;
+  delete settings.refundPolicy;
+  delete settings.maximumRefund;
+  if (settings.security) {
+    settings.security = { ...settings.security };
+    delete settings.security.adminApprovalForRefunds;
+  }
+  return settings;
+};
+
 const isValidEmailDomain = (value) => /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(
   String(value || '').trim().replace(/^@+/, '').toLowerCase(),
 );
 
-function SettingsToggle({ label, checked, onChange, description = '', disabled = false }) {
+function SettingsToggle({ label, checked, onChange, description = '', disabled = false, className = '' }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700">
+    <div className={`flex items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-700 ${className}`}>
       <span>
         {label && <span className="block">{label}</span>}
         {description && <span className="mt-1 block text-xs font-medium leading-5 text-slate-500">{description}</span>}
@@ -1798,15 +1809,11 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
     currency: 'ETB',
     enableOnlinePayment: true,
     paymentVerification: 'Automatic',
-    refundsEnabled: true,
-    refundPolicy: 'Admin approval required',
-    maximumRefund: '100%',
     publicKey: '',
     secretKey: '',
     security: {
       automaticVerification: true,
       duplicateTransactionProtection: true,
-      adminApprovalForRefunds: true,
       auditLogging: true,
     },
     commission: {
@@ -2386,6 +2393,8 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
       const data = responseData.settings || responseData;
       const marketplaceSettings = data.marketplace || {};
       const studentVerification = data.studentVerification || {};
+      const savedPaymentSettings = omitRefundSettings(paymentSettings);
+      const remotePaymentSettings = omitRefundSettings(data.payment || {});
       const normalizedStudentVerification = {
         allowedEmailDomain: studentVerification.allowedEmailDomain ?? studentVerification.allowed_email_domain ?? 'university.edu.et',
         requireUniversityEmail: studentVerification.requireUniversityEmail ?? studentVerification.require_university_email ?? true,
@@ -2396,10 +2405,10 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
         marketplace: { ...productSettings, ...marketplaceSettings },
         ai: { ...aiSettings, ...(data.ai || {}) },
         payment: {
-          ...paymentSettings,
-          ...(data.payment || {}),
-          security: { ...paymentSettings.security, ...(data.payment?.security || {}) },
-          commission: { ...paymentSettings.commission, ...(data.payment?.commission || {}) },
+          ...savedPaymentSettings,
+          ...remotePaymentSettings,
+          security: { ...savedPaymentSettings.security, ...remotePaymentSettings.security },
+          commission: { ...savedPaymentSettings.commission, ...remotePaymentSettings.commission },
           paymentProvider: 'Chapa',
           currency: 'ETB',
           paymentVerification: 'Automatic',
@@ -3969,7 +3978,7 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
       marketplace: productSettings,
       ai: aiSettings,
       payment: {
-        ...paymentSettings,
+        ...omitRefundSettings(paymentSettings),
         paymentProvider: 'Chapa',
         currency: 'ETB',
         paymentVerification: 'Automatic',
@@ -4002,7 +4011,10 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
       }
 
       const savedSettings = data.settings || payload;
-      savedSettingsRef.current = savedSettings;
+      savedSettingsRef.current = {
+        ...savedSettings,
+        payment: omitRefundSettings(savedSettings.payment || payload.payment),
+      };
       setSecuritySettings(savedSettings.security || payload.security);
       securitySettingsRef.current = savedSettings.security || payload.security;
       setStudentVerificationSettings(savedSettings.studentVerification || payload.studentVerification);
@@ -8600,23 +8612,6 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                     </select>
                   </div>
                   {toggleCard('Enable Online Payment', paymentSettings.enableOnlinePayment)}
-                  {toggleCard('Refunds Enabled', paymentSettings.refundsEnabled)}
-                  {paymentSettings.refundsEnabled && (
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
-                      <h4 className="text-sm font-black text-slate-900">Refund Policy</h4>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <select value={paymentSettings.refundPolicy} onChange={(e) => setPaymentSettings({ ...paymentSettings, refundPolicy: e.target.value })} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm">
-                          <option>Admin approval required</option>
-                          <option>Automatic</option>
-                        </select>
-                        <select value={paymentSettings.maximumRefund} onChange={(e) => setPaymentSettings({ ...paymentSettings, maximumRefund: e.target.value })} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm">
-                          <option>100%</option>
-                          <option>75%</option>
-                          <option>50%</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <div className="flex items-center justify-between gap-3">
                       <h4 className="text-sm font-black text-slate-900">Chapa Configuration</h4>
@@ -8703,11 +8698,11 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                       {[
                         ['automaticVerification', 'Automatic payment verification (checks Chapa webhook signature)'],
                         ['duplicateTransactionProtection', 'Duplicate transaction protection (prevents repeat wallet payments)'],
-                        ['adminApprovalForRefunds', 'Admin approval for refunds'],
                         ['auditLogging', 'Payment changes recorded in Audit Logs'],
                       ].map(([key, label]) => (
                         <SettingsToggle
                           key={key}
+                          className="last:sm:col-span-2"
                           label={label}
                           checked={Boolean(paymentSettings.security?.[key])}
                           disabled={settingsLoading}

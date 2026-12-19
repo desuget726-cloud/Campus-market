@@ -42,11 +42,7 @@ function SellerProfileView({ sellerId, onBack, onNavigate }) {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!sellerId) {
-      setLoading(false);
-      setError('Seller profile not found.');
-      return undefined;
-    }
+    if (!sellerId) return undefined;
 
     let active = true;
     const loadSellerProfile = async () => {
@@ -83,12 +79,14 @@ function SellerProfileView({ sellerId, onBack, onNavigate }) {
     };
   }, [sellerId]);
 
-  if (loading) {
+  const profileError = sellerId ? error : 'Seller profile not found.';
+
+  if (sellerId && loading) {
     return <div className="rounded-[28px] border border-slate-200 bg-white p-10 text-center font-semibold text-slate-600">Loading seller profile...</div>;
   }
 
-  if (error || !profile) {
-    return <div className="rounded-[28px] border border-rose-200 bg-rose-50 p-8 text-center text-rose-700"><p className="font-black">Seller profile not found</p><p className="mt-2 text-sm">{error || 'This seller may no longer be available.'}</p><button type="button" onClick={onBack} className="mt-5 rounded-full bg-slate-900 px-5 py-3 text-sm font-black text-white hover:bg-slate-700">Back</button></div>;
+  if (profileError || !profile) {
+    return <div className="rounded-[28px] border border-rose-200 bg-rose-50 p-8 text-center text-rose-700"><p className="font-black">Seller profile not found</p><p className="mt-2 text-sm">{profileError || 'This seller may no longer be available.'}</p><button type="button" onClick={onBack} className="mt-5 rounded-full bg-slate-900 px-5 py-3 text-sm font-black text-white hover:bg-slate-700">Back</button></div>;
   }
 
   const initials = String(profile.name || sellerId).split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();

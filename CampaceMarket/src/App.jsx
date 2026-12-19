@@ -1286,21 +1286,19 @@ function AppContent() {
           <main className={isStudentMessagesView
             ? 'app-main-content app-main-content--messages min-h-0 min-w-0 w-full flex-1 overflow-hidden'
             : ['login', 'register'].includes(currentView)
-              ? 'app-main-content w-full min-w-0 flex-1'
+              ? currentView === 'login'
+                ? 'app-main-content app-main-content--login w-full min-w-0 flex-1 !pb-0'
+                : 'app-main-content w-full min-w-0 flex-1'
               : isHomeView
                 ? 'app-main-content w-full min-w-0 flex-1 px-0'
                 : ['about', 'services', 'safety', 'contact'].includes(currentView)
                   ? 'app-main-content w-full min-w-0 flex-1 px-0'
                   : `app-main-content ${isDashboardView ? `w-full flex-1 ${currentView === 'admin-dashboard' ? 'lg:!min-h-0 lg:h-full !pb-0' : currentView === 'student-dashboard' ? '!min-h-0 h-full !pb-0' : 'min-h-0'}` : 'mx-auto max-w-7xl'} flex-grow ${currentView === 'student-dashboard' || currentView === 'admin-dashboard' ? 'px-0' : isDashboardView ? 'px-3 sm:px-4 lg:px-6' : 'px-4 sm:px-6 lg:px-8'}`}>
             {currentView === 'login' && !user && (
-              <div className="py-8">
+              <div className="h-full w-full">
                 <LoginForm
                   onLoginSuccess={handleLoginSuccess}
                   sessionExpiredMessage={loginMessage}
-                  onCancel={() => {
-                    setLoginMessage('');
-                    setCurrentView('home');
-                  }}
                   onToggleRegister={() => {
                     setLoginMessage('');
                     setCurrentView('register');

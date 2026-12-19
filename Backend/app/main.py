@@ -160,6 +160,16 @@ async def incorrect_wallet_pin_error_handler(
     )
 
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, _error: Exception) -> JSONResponse:
+    logging.getLogger("app.errors").exception(
+        "Unhandled application error method=%s path=%s",
+        request.method,
+        request.url.path,
+    )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
 PRIVATE_SUPPORT_UPLOAD_DIR = os.path.join(BACKEND_DIR, "private_uploads", "support")
 PRIVATE_REPORT_UPLOAD_DIR = os.path.join(BACKEND_DIR, "private_uploads", "reports")
 _chapa_banks_cache: List[dict] = []
@@ -496,18 +506,9 @@ def _sanitized_chapa_response_body(response: httpx.Response, secret: str) -> str
 
 
 class ChapaWebhookPayload(BaseModel):
-    status: str = "success"
-    tx_ref: str = "TX-64BE9960"
-    amount: float = 12345.0
-    student_id: str = "MAU1600007"
-    reference: Optional[str] = None
-    email: Optional[str] = None
-    currency: Optional[str] = None
-    data: Optional[Dict[str, Any]] = None
-
-    class Config:
-        extra = "allow"
-        json_schema_extra = {
+    model_config = ConfigDict(
+        extra="allow",
+        json_schema_extra={
             "example": {
                 "status": "success",
                 "tx_ref": "TX-64BE9960",
@@ -517,7 +518,17 @@ class ChapaWebhookPayload(BaseModel):
                 "email": "student@example.com",
                 "currency": "ETB",
             }
-        }
+        },
+    )
+
+    status: str = "success"
+    tx_ref: str = "TX-64BE9960"
+    amount: float = 12345.0
+    student_id: str = "MAU1600007"
+    reference: Optional[str] = None
+    email: Optional[str] = None
+    currency: Optional[str] = None
+    data: Optional[Dict[str, Any]] = None
 
 
 # React (CORS)
@@ -9190,6 +9201,11 @@ def update_admin_settings(
 
         current = get_admin_settings(db)
         normalized = json.loads(json.dumps(DEFAULT_SETTINGS_BLOCKS))
+        for block, values in normalized.items():
+            current_values = current.get(block)
+            if isinstance(current_values, dict):
+                values.update(current_values)
+
         for block, values in submitted_payload.items():
             if block not in normalized:
                 raise HTTPException(status_code=400, detail=f"Unknown settings block: {block}")
@@ -9228,10 +9244,16 @@ def update_admin_settings(
 
         payment_values = normalized["payment"]
         submitted_payment = submitted_payload.get("payment", {})
-        if isinstance(submitted_payment, dict) and isinstance(submitted_payment.get("security"), dict):
-            payment_values["security"].update(submitted_payment["security"])
-        if isinstance(submitted_payment, dict) and isinstance(submitted_payment.get("commission"), dict):
-            payment_values["commission"].update(submitted_payment["commission"])
+        current_payment = current.get("payment", {})
+        if isinstance(submitted_payment, dict):
+            for nested_setting in ("security", "commission"):
+                submitted_nested = submitted_payment.get(nested_setting)
+                if isinstance(submitted_nested, dict):
+                    current_nested = current_payment.get(nested_setting, {})
+                    payment_values[nested_setting] = {
+                        **(current_nested if isinstance(current_nested, dict) else {}),
+                        **submitted_nested,
+                    }
         payment_values["paymentProvider"] = "Chapa"
         payment_values["currency"] = "ETB"
         payment_values["paymentVerification"] = "Automatic"

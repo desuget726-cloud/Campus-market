@@ -139,23 +139,51 @@ function RegisterForm({ onRegisterSuccess, onCancel, onToggleLogin }) {
     }
   };
 
+  const handleHomeNavigation = (event) => {
+    if (onCancel) {
+      event.preventDefault();
+      onCancel();
+    }
+  };
+
   return (
     <div className="register-page">
-      <section className="register-form-side">
-        <header className="register-brand-row">
-          <a href="/" className="register-brand" onClick={(event) => { event.preventDefault(); onCancel?.(); }}>
-            <img src={logs} alt="UniXchange logo" />
-            <span>UniXchange</span>
-          </a>
-        </header>
+      <main className="register-stage">
+        <div className="register-split-card">
+          <aside className="register-showcase" aria-label="Join the campus marketplace">
+            <img src="/images/auth/campus-study.jpg" alt="Students sharing a table with laptops and study materials" />
+            <a href="/" className="register-brand register-showcase-brand" onClick={handleHomeNavigation} aria-label="UniXchange home">
+              <img src={logs} alt="" className="register-brand-logo" />
+              <span className="register-brand-name">UniXchange</span>
+            </a>
+            <div className="register-showcase-copy">
+              <p>Join UniXchange Community</p>
+              <div className="register-showcase-heading">
+                <h2><span>Start Trading</span><span>Across UniXchange</span></h2>
+                <span className="register-trade-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M7 7h11l-3-3m2 13H6l3 3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M18 7a7 7 0 0 1 1 9M6 17a7 7 0 0 1-1-9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                  </svg>
+                </span>
+              </div>
+            </div>
+          </aside>
 
-        <div className="register-card-wrap">
-          <div className="signup-card-wrapper">
-            <div className="register-decor register-shape-top" />
-            <div className="register-decor register-shape-edge" />
-            <div className="register-decor register-shape-bottom" />
-
-            <div className="register-card">
+          <section className="register-form-panel">
+            <div className="register-form-topline">
+              <a href="/" className="register-brand register-mobile-brand" onClick={handleHomeNavigation} aria-label="UniXchange home">
+                <img src={logs} alt="" className="register-brand-logo" />
+                <span className="register-brand-name">UniXchange</span>
+              </a>
+              <button type="button" onClick={() => setShowHelp(true)} className="register-help-link">Need help?</button>
+            </div>
+            <div className="register-card-wrap">
+              <span className="register-card-shape register-card-shape-top" aria-hidden="true" />
+              <span className="register-card-shape register-card-shape-left" aria-hidden="true" />
+              <span className="register-card-shape register-card-shape-right" aria-hidden="true" />
+              <span className="register-card-shape register-card-shape-bottom" aria-hidden="true" />
+              <div className="register-form-content">
               <header className="register-heading">
                 <h1>Create Your Account</h1>
                 <p>Register for the Campus Marketplace.</p>
@@ -168,38 +196,40 @@ function RegisterForm({ onRegisterSuccess, onCancel, onToggleLogin }) {
               )}
 
               <form onSubmit={handleSubmit} className="register-form">
-                <input
-                  type="text"
-                  value={formData.name}
-                  onChange={(e) => handleChange('name', e.target.value)}
-                  placeholder={t('auth.fullName')}
-                  aria-label={t('auth.fullName')}
-                  className="register-input"
-                />
-                <input
-                  type="text"
-                  value={formData.studentId}
-                  onChange={(e) => handleChange('studentId', e.target.value)}
-                  placeholder={t('auth.studentId')}
-                  aria-label={t('auth.studentId')}
-                  className="register-input"
-                />
-                <input
-                  type="email"
-                  value={formData.email}
-                  onChange={(e) => handleChange('email', e.target.value)}
-                  placeholder={t('auth.campusEmail')}
-                  aria-label={t('auth.campusEmail')}
-                  className="register-input"
-                />
-                <input
-                  type="tel"
-                  placeholder={t('auth.phoneNumber')}
-                  aria-label={t('auth.phoneNumber')}
-                  value={formData.phone}
-                  onChange={(e) => handleChange('phone', e.target.value)}
-                  className="register-input"
-                />
+                <div className="register-fields-grid">
+                  <input
+                    type="text"
+                    value={formData.name}
+                    onChange={(e) => handleChange('name', e.target.value)}
+                    placeholder={t('auth.fullName')}
+                    aria-label={t('auth.fullName')}
+                    className="register-input"
+                  />
+                  <input
+                    type="text"
+                    value={formData.studentId}
+                    onChange={(e) => handleChange('studentId', e.target.value)}
+                    placeholder="Username"
+                    aria-label="Username"
+                    className="register-input"
+                  />
+                  <input
+                    type="email"
+                    value={formData.email}
+                    onChange={(e) => handleChange('email', e.target.value)}
+                    placeholder={t('auth.campusEmail')}
+                    aria-label={t('auth.campusEmail')}
+                    className="register-input"
+                  />
+                  <input
+                    type="tel"
+                    placeholder={t('auth.phoneNumber')}
+                    aria-label={t('auth.phoneNumber')}
+                    value={formData.phone}
+                    onChange={(e) => handleChange('phone', e.target.value)}
+                    className="register-input"
+                  />
+                </div>
 
                 <div className="register-select-row">
                   <select
@@ -227,66 +257,68 @@ function RegisterForm({ onRegisterSuccess, onCancel, onToggleLogin }) {
                   </select>
                 </div>
 
-                <div className="register-password-wrap">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={formData.password}
-                    onChange={(e) => handleChange('password', e.target.value)}
-                    placeholder={t('auth.password')}
-                    aria-label={t('auth.password')}
-                    className="register-input"
-                  />
-                  <button
-                    type="button"
-                    className="register-eye-button"
-                    onClick={() => setShowPassword((visible) => !visible)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      {showPassword ? (
-                        <>
-                          <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" />
-                          <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5.5 0 9 7 9 7a15 15 0 0 1-3.1 3.8M6.2 6.2C3.9 7.7 3 12 3 12s3.5 7 9 7a10 10 0 0 0 3-.5" />
-                        </>
-                      ) : (
-                        <>
-                          <path d="M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </>
-                      )}
-                    </svg>
-                  </button>
-                </div>
+                <div className="register-password-grid">
+                  <div className="register-password-wrap">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={formData.password}
+                      onChange={(e) => handleChange('password', e.target.value)}
+                      placeholder={t('auth.password')}
+                      aria-label={t('auth.password')}
+                      className="register-input"
+                    />
+                    <button
+                      type="button"
+                      className="register-eye-button"
+                      onClick={() => setShowPassword((visible) => !visible)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        {showPassword ? (
+                          <>
+                            <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                            <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5.5 0 9 7 9 7a15 15 0 0 1-3.1 3.8M6.2 6.2C3.9 7.7 3 12 3 12s3.5 7 9 7a10 10 0 0 0 3-.5" />
+                          </>
+                        ) : (
+                          <>
+                            <path d="M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </>
+                        )}
+                      </svg>
+                    </button>
+                  </div>
 
-                <div className="register-password-wrap">
-                  <input
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    value={formData.confirmPassword}
-                    onChange={(e) => handleChange('confirmPassword', e.target.value)}
-                    placeholder={t('auth.confirmPassword')}
-                    aria-label={t('auth.confirmPassword')}
-                    className="register-input"
-                  />
-                  <button
-                    type="button"
-                    className="register-eye-button"
-                    onClick={() => setShowConfirmPassword((visible) => !visible)}
-                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      {showConfirmPassword ? (
-                        <>
-                          <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" />
-                          <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5.5 0 9 7 9 7a15 15 0 0 1-3.1 3.8M6.2 6.2C3.9 7.7 3 12 3 12s3.5 7 9 7a10 10 0 0 0 3-.5" />
-                        </>
-                      ) : (
-                        <>
-                          <path d="M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z" />
-                          <circle cx="12" cy="12" r="3" />
-                        </>
-                      )}
-                    </svg>
-                  </button>
+                  <div className="register-password-wrap">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={formData.confirmPassword}
+                      onChange={(e) => handleChange('confirmPassword', e.target.value)}
+                      placeholder={t('auth.confirmPassword')}
+                      aria-label={t('auth.confirmPassword')}
+                      className="register-input"
+                    />
+                    <button
+                      type="button"
+                      className="register-eye-button"
+                      onClick={() => setShowConfirmPassword((visible) => !visible)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        {showConfirmPassword ? (
+                          <>
+                            <path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                            <path d="M9.9 5.2A10.8 10.8 0 0 1 12 5c5.5 0 9 7 9 7a15 15 0 0 1-3.1 3.8M6.2 6.2C3.9 7.7 3 12 3 12s3.5 7 9 7a10 10 0 0 0 3-.5" />
+                          </>
+                        ) : (
+                          <>
+                            <path d="M2.5 12s3.5-7 9.5-7 9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7Z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </>
+                        )}
+                      </svg>
+                    </button>
+                  </div>
                 </div>
 
                 {error && <p className="register-error" role="alert">{error}</p>}
@@ -318,14 +350,12 @@ function RegisterForm({ onRegisterSuccess, onCancel, onToggleLogin }) {
                 <span>Already have an account?</span>
                 <button type="button" onClick={onToggleLogin}>Login</button>
               </div>
+              </div>
             </div>
-          </div>
-
-          <footer className="register-footer">
-            <span>© All rights reserved by UniXchange</span>
-          </footer>
+            <footer className="register-footer">© All rights reserved by UniXchange</footer>
+          </section>
         </div>
-      </section>
+      </main>
 
       {(showTerms || showPrivacy || showHelp) && (
         <AuthInfoModal

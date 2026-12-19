@@ -210,6 +210,24 @@ class AdminReportEndpointTests(unittest.TestCase):
         ))
         self.db.flush()
 
+    def create_post_payment_dispute(self, order):
+        seller_wallet = self.db.query(Wallet).filter_by(student_id=self.seller.student_id).one()
+        seller_wallet.balance = Decimal("0.00")
+        seller_wallet.frozen_balance = Decimal("100.00")
+        dispute = Dispute(
+            order_id=order.id,
+            buyer_id=self.reporter.student_id,
+            seller_id=self.seller.student_id,
+            reason="Order issue",
+            description="Funds are held pending review.",
+            previous_order_status="Delivered",
+            frozen_amount=Decimal("100.00"),
+            post_payment=True,
+        )
+        self.db.add(dispute)
+        self.db.flush()
+        return dispute, seller_wallet
+
     def test_resolve_without_reason_returns_422(self):
         report, _ = self.create_report(status="Under Review")
 
@@ -1075,90 +1093,89 @@ class AdminReportEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_refund_above_paid_amount_is_rejected(self):
-        report, order = self.create_report(status="Under Review", with_order=True)
+        _, order = self.create_report(status="Under Review", with_order=True)
         self.prepare_order_wallets_and_payment(order)
+        dispute, seller_wallet = self.create_post_payment_dispute(order)
 
         response = self.request(
-            "POST",
-            f"/api/admin/reports/{report.id}/resolve",
+            "PATCH",
+            f"/api/admin/disputes/{dispute.id}/resolve",
             headers=self.headers,
-            json_body={
-                "decision": "Refund",
-                "reason": "Refund amount is not allowed.",
-                "refund_amount": "100.01",
-            },
+            json_body={"decision": "SPLIT", "amount": "100.01"},
         )
 
-        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.status_code, 400, response.text)
         self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 0)
+        self.assertEqual(seller_wallet.frozen_balance, Decimal("100.00"))
+        self.assertEqual(dispute.status, "OPEN")
 
-    def test_report_cannot_be_refunded_twice(self):
-        report, order = self.create_report(status="Under Review", with_order=True)
-        self.prepare_order_wallets_and_payment(order)
-        payload = {
-            "decision": "Refund",
-            "reason": "Refund the order payment.",
-            "refund_amount": "25.00",
-        }
+    def test_report_resolution_rejects_order_refunds(self):
+        report, _ = self.create_report(status="Under Review", with_order=True)
 
         first = self.request(
             "POST",
             f"/api/admin/reports/{report.id}/resolve",
             headers=self.headers,
-            json_body=payload,
-        )
-        self.assertEqual(first.status_code, 200)
-        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 1)
-        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Seller Payout").count(), 1)
-
-        second = self.request(
-            "POST",
-            f"/api/admin/reports/{report.id}/resolve",
-            headers=self.headers,
-            json_body=payload,
-        )
-        self.assertEqual(second.status_code, 409)
-        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 1)
-
-    def test_refund_can_use_funds_frozen_for_the_order_dispute(self):
-        report, order = self.create_report(status="Under Review", with_order=True)
-        self.prepare_order_wallets_and_payment(order)
-        seller_wallet = self.db.query(Wallet).filter_by(student_id=self.seller.student_id).one()
-        seller_wallet.balance = Decimal("0.00")
-        seller_wallet.frozen_balance = Decimal("100.00")
-        dispute = Dispute(
-            order_id=order.id,
-            buyer_id=self.reporter.student_id,
-            seller_id=self.seller.student_id,
-            reason="Order issue",
-            description="Funds are held pending review.",
-            previous_order_status="Delivered",
-            frozen_amount=Decimal("100.00"),
-        )
-        self.db.add(dispute)
-        self.db.flush()
-
-        response = self.request(
-            "POST",
-            f"/api/admin/reports/{report.id}/resolve",
-            headers=self.headers,
             json_body={
                 "decision": "Refund",
-                "reason": "The order issue is supported by evidence.",
-                "refund_amount": "50.00",
+                "reason": "Refund the order payment.",
+                "refund_amount": "25.00",
             },
+        )
+        self.assertEqual(first.status_code, 422, first.text)
+        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 0)
+        self.assertEqual(report.status, "Under Review")
+
+    def test_dispute_refund_can_split_funds_frozen_for_the_order(self):
+        _, order = self.create_report(status="Under Review", with_order=True)
+        self.prepare_order_wallets_and_payment(order)
+        dispute, seller_wallet = self.create_post_payment_dispute(order)
+
+        response = self.request(
+            "PATCH",
+            f"/api/admin/disputes/{dispute.id}/resolve",
+            headers=self.headers,
+            json_body={"decision": "SPLIT", "amount": "50.00"},
         )
 
         self.db.refresh(seller_wallet)
         self.db.refresh(dispute)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(seller_wallet.balance, Decimal("0.00"))
-        self.assertEqual(seller_wallet.frozen_balance, Decimal("50.00"))
-        self.assertEqual(dispute.frozen_amount, Decimal("50.00"))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(seller_wallet.balance, Decimal("50.00"))
+        self.assertEqual(seller_wallet.frozen_balance, Decimal("0.00"))
+        self.assertEqual(dispute.status, "RESOLVED")
         self.assertEqual(
             self.db.query(Transaction).filter(Transaction.type == "Dispute Release").one().amount,
             Decimal("50.00"),
         )
+        self.assertEqual(
+            self.db.query(Transaction).filter(Transaction.type == "Refund").one().amount,
+            Decimal("50.00"),
+        )
+
+    def test_dispute_refund_cannot_be_applied_twice(self):
+        _, order = self.create_report(status="Under Review", with_order=True)
+        self.prepare_order_wallets_and_payment(order)
+        dispute, _ = self.create_post_payment_dispute(order)
+        payload = {"decision": "REFUND"}
+
+        first = self.request(
+            "PATCH",
+            f"/api/admin/disputes/{dispute.id}/resolve",
+            headers=self.headers,
+            json_body=payload,
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 1)
+
+        second = self.request(
+            "PATCH",
+            f"/api/admin/disputes/{dispute.id}/resolve",
+            headers=self.headers,
+            json_body=payload,
+        )
+        self.assertEqual(second.status_code, 409, second.text)
+        self.assertEqual(self.db.query(Transaction).filter(Transaction.type == "Refund").count(), 1)
 
     def test_decision_writes_admin_audit_log(self):
         report, _ = self.create_report(status="Under Review")

@@ -1,5 +1,19 @@
 import { useState } from 'react';
 
+const categories = [
+  'Electronics', 'Books & Textbooks', 'Fashion', 'Furniture',
+  'Sports & Outdoors', 'Home & Kitchen', 'Beauty & Health',
+  'Toys & Games', 'Movies & Music', 'Art & Crafts',
+  'Services', 'Jobs', 'Real Estate', 'Vehicles',
+  'Food & Beverages', 'Other',
+];
+
+const universities = [
+  'Addis Ababa University', 'Bahir Dar University', 'Hawassa University',
+  'Jimma University', 'Mekelle University', 'University of Gondar',
+  'Adama Science and Technology University', 'Aksum University',
+];
+
 const PostProductForm = () => {
   const [formData, setFormData] = useState({
     title: '',
@@ -8,20 +22,6 @@ const PostProductForm = () => {
     videoLink: '',
     photos: []
   });
-
-  // const categories = [
-  //   'Electronics', 'Books & Textbooks', 'Fashion', 'Furniture',
-  //   'Sports & Outdoors', 'Home & Kitchen', 'Beauty & Health',
-  //   'Toys & Games', 'Movies & Music', 'Art & Crafts',
-  //   'Services', 'Jobs', 'Real Estate', 'Vehicles',
-  //   'Food & Beverages', 'Other'
-  // ];
-  // const universities = [
-  //   'Addis Ababa University', 'Bahir Dar University', 'Hawassa University',
-  //   'Jimma University', 'Mekelle University', 'University of Gondar',
-  //   'Adama Science and Technology University', 'Aksum University'
-  // ];
-
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;

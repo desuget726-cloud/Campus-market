@@ -19,6 +19,15 @@ __pycache__/
 *.py[cod]
 venv/
 .venv/
+Backend/private_uploads/
+
+# Local validation artifacts
+/current-suite*.txt
+/current-backend-suite.txt
+/campusmarket_dbsa*.sql
+/CampaceMarket/buildlog.txt
+/Backend/run_validation_temp.py
+/CampaceMarket/src/assets/tesfa.txt
 
 # Environment variables
 .env

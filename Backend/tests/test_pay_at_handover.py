@@ -1294,7 +1294,7 @@ def test_pin_failures_are_committed_and_lock_even_correct_pin(market):
         assert all("0000" not in (log.description or "") for log in logs)
         assert "0000" not in json.dumps([response.json() for response in responses])
 
-        buyer.pay_locked_until = datetime.utcnow() - timedelta(seconds=1)
+        buyer.pay_locked_until = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
         db.commit()
 
     success = _pay(client, product_id, key="after-lock-expired")
@@ -1614,7 +1614,9 @@ def test_dispute_after_window_is_rejected(market):
     client, session_factory, product_id = market
     order_id = _pay(client, product_id).json()["order_id"]
     with session_factory() as db:
-        db.query(Order).filter_by(id=order_id).one().completed_at = datetime.utcnow() - timedelta(hours=25)
+        db.query(Order).filter_by(id=order_id).one().completed_at = (
+            datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=25)
+        )
         db.commit()
     response = client.post(
         f"/api/student/orders/{order_id}/dispute",

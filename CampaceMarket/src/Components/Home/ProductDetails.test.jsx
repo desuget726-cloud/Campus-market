@@ -249,7 +249,7 @@ describe('ProductDetails guest actions', () => {
     const fetchMock = vi.fn((input) => {
       const url = String(input);
       if (url.includes('/api/products/42/similar')) return Promise.resolve(jsonResponse([]));
-      if (url.endsWith('/api/products/42')) return Promise.resolve(jsonResponse(adminDetail));
+      if (/\/api\/products\/42(?:\?.*)?$/.test(url)) return Promise.resolve(jsonResponse(adminDetail));
       if (url.includes('/api/settings/moderation')) return Promise.resolve(jsonResponse({ allowStudentReports: true }));
       if (url.includes('/api/settings/chat')) return Promise.resolve(jsonResponse({ enabled: true }));
       if (url.includes('/api/student/wishlist')) return Promise.resolve(jsonResponse([]));
@@ -269,7 +269,7 @@ describe('ProductDetails guest actions', () => {
     const phoneLink = await screen.findByRole('link', { name: /0912345678/ });
     expect(phoneLink.getAttribute('href')).toBe('tel:0912345678');
     expect(screen.getByRole('link', { name: 'Message' }).getAttribute('href')).toBe('sms:0912345678');
-    const productRequest = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/api/products/42'));
+    const productRequest = fetchMock.mock.calls.find(([url]) => /\/api\/products\/42(?:\?.*)?$/.test(String(url)));
     expect(productRequest[1].headers.Authorization).toBe('Bearer admin-token');
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));

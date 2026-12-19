@@ -114,7 +114,7 @@ class StudentVerificationEnforcementTests(unittest.TestCase):
                 **self.authorization,
                 "Idempotency-Key": "verification-test-123",
             },
-            json={"password": "not-used", "quantity": 1},
+            json={"pin": "1234", "quantity": 1},
         )
 
         self.assertEqual(response.status_code, 403, response.text)

@@ -120,7 +120,27 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
   const [chatLoading, setChatLoading] = useState(false);
   const [isChatEnabled, setIsChatEnabled] = useState(true);
   const [chatDraft, setChatDraft] = useState({ productId: '', text: '', initialized: false });
-  const [selectedImageIndex, setSelectedImageIndex] = useState(0);
+  const [galleryState, setGalleryState] = useState({
+    productId: product?.id,
+    selectedImageIndex: 0,
+    isZoomed: false,
+  });
+  const isCurrentGalleryState = galleryState.productId === product?.id;
+  const selectedImageIndex = isCurrentGalleryState ? galleryState.selectedImageIndex : 0;
+  const isZoomed = isCurrentGalleryState ? galleryState.isZoomed : false;
+  const updateGalleryState = (key, value) => {
+    setGalleryState((previous) => {
+      const current = previous.productId === product?.id
+        ? previous
+        : { productId: product?.id, selectedImageIndex: 0, isZoomed: false };
+      return {
+        ...current,
+        [key]: typeof value === 'function' ? value(current[key]) : value,
+      };
+    });
+  };
+  const setSelectedImageIndex = (value) => updateGalleryState('selectedImageIndex', value);
+  const setIsZoomed = (value) => updateGalleryState('isZoomed', value);
   const [quantitySelection, setQuantitySelection] = useState({ productId: '', quantity: 1 });
   const [allowStudentReports, setAllowStudentReports] = useState(false);
   const [showReportForm, setShowReportForm] = useState(false);
@@ -128,7 +148,6 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
   const [reportEvidenceFile, setReportEvidenceFile] = useState(null);
   const [reportStatus, setReportStatus] = useState('');
   const [reportLoading, setReportLoading] = useState(false);
-  const [isZoomed, setIsZoomed] = useState(false);
   const [showShareMenu, setShowShareMenu] = useState(false);
   const galleryTouchStartXRef = useRef(null);
   const activeThumbnailRef = useRef(null);
@@ -317,11 +336,6 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
 
   useEffect(() => {
     payAttemptKeyRef.current = null;
-  }, [product?.id]);
-
-  useEffect(() => {
-    setSelectedImageIndex(0);
-    setIsZoomed(false);
   }, [product?.id]);
 
   useEffect(() => {
@@ -1391,7 +1405,7 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
               </>
             )}
 
-            {showBuyerView && <div className="mt-6 space-y-3">
+            {(showBuyerView || isAdmin) && <div className="mt-6 space-y-3">
               {showPhone ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 p-2.5 font-medium text-blue-900">
                   <a

@@ -87,7 +87,7 @@ class AdminLoginTwoFactorTests(unittest.TestCase):
         )
 
     def configure_authenticator(self):
-        secret = "JBSWY3DPEHPK3PXP"
+        secret = pyotp.random_base32()
         self.admin.two_factor_enabled = True
         self.admin.two_factor_secret = main_module._encrypt_totp_secret(secret)
         self.db.commit()

@@ -18,6 +18,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+# This is a credentialed, network-using CLI diagnostic rather than a pytest suite.
+__test__ = False
+
 SMTP_HOST = "smtp.gmail.com"
 SMTP_TIMEOUT = 10
 BACKEND_DIR = Path(__file__).resolve().parent
