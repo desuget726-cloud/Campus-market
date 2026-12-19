@@ -9,6 +9,7 @@ const studentTabs = new Set([
 
 const buyerSections = new Set([
   'search',
+  'browse',
   'wishlist',
   'cart',
   'orders',
@@ -50,10 +51,15 @@ export function parseStudentDashboardLink(input) {
   const requestedTab = url.searchParams.get('tab');
   const modeAliases = {
     buyer: {
+      browse: { tab: 'buyer', section: 'browse' },
+      search: { tab: 'buyer', section: 'search' },
       marketplace: { tab: 'buyer', section: 'search' },
       orders: { tab: 'buyer', section: 'orders' },
       wishlist: { tab: 'buyer', section: 'wishlist' },
       cart: { tab: 'buyer', section: 'cart' },
+      payments: { tab: 'buyer', section: 'payments' },
+      support: { tab: 'buyer', section: 'reports-support' },
+      'reports-support': { tab: 'buyer', section: 'reports-support' },
     },
     seller: {
       add_product: { tab: 'seller', sellerDestination: 'add_product' },

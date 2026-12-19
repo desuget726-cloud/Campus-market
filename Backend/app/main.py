@@ -1233,37 +1233,88 @@ def _settle_verified_chapa_product_order(
         raise HTTPException(status_code=500, detail="Unable to settle product payment safely.")
 
 
-def _release_pending_chapa_product_order(db: Session, tx_ref: str, *, expired: bool) -> bool:
-    """Release inventory once when a pending Chapa product payment fails or expires."""
+PENDING_PRODUCT_PAYMENT_TIMEOUT = timedelta(minutes=60)
+
+
+def _release_pending_chapa_product_order(
+    db: Session,
+    tx_ref: Optional[str] = None,
+    *,
+    expired: bool,
+    order_id: Optional[int] = None,
+) -> bool:
+    """Release inventory once when a pending product payment fails or expires."""
+    if not tx_ref and not order_id:
+        return False
     db.rollback()
     try:
         with db.begin():
-            transaction = (
-                db.query(Transaction)
-                .filter(Transaction.tx_id == tx_ref)
-                .with_for_update()
-                .first()
-            )
-            if not transaction or _normalize_payment_type(transaction.type) != "Product Purchase":
-                return False
-            if _normalize_payment_status(transaction.status) != "Pending":
-                return False
+            transaction = None
+            if tx_ref:
+                transaction = (
+                    db.query(Transaction)
+                    .filter(Transaction.tx_id == tx_ref)
+                    .with_for_update()
+                    .first()
+                )
+                if (
+                    not transaction
+                    or _normalize_payment_type(transaction.type) != "Product Purchase"
+                    or _normalize_payment_status(transaction.status) != "Pending"
+                ):
+                    return False
 
+            payment_query = db.query(PaymentIdempotency).with_for_update()
             payment_record = (
-                db.query(PaymentIdempotency)
-                .filter(PaymentIdempotency.transaction_id == tx_ref)
-                .with_for_update()
+                payment_query.filter(PaymentIdempotency.transaction_id == tx_ref).first()
+                if tx_ref
+                else payment_query.filter(PaymentIdempotency.order_id == order_id)
+                .order_by(PaymentIdempotency.created_at.desc())
                 .first()
             )
+            resolved_order_id = payment_record.order_id if payment_record else order_id
+            if order_id and resolved_order_id != order_id:
+                return False
+            if payment_record and not tx_ref:
+                transaction = (
+                    db.query(Transaction)
+                    .filter(Transaction.tx_id == payment_record.transaction_id)
+                    .with_for_update()
+                    .first()
+                )
+                if transaction and (
+                    _normalize_payment_type(transaction.type) != "Product Purchase"
+                    or _normalize_payment_status(transaction.status) in {"Successful", "Refunded"}
+                ):
+                    return False
             order = (
                 db.query(Order)
-                .filter(Order.id == payment_record.order_id)
+                .filter(Order.id == resolved_order_id)
                 .with_for_update()
                 .first()
-                if payment_record and payment_record.order_id
+                if resolved_order_id
                 else None
             )
             if not order or _normalize_payment_status(order.payment_status) != "Pending":
+                return False
+            if payment_record and payment_record.buyer_id != order.student_id:
+                return False
+            if not transaction and not tx_ref:
+                transaction = (
+                    db.query(Transaction)
+                    .filter(
+                        Transaction.student_id == order.student_id,
+                        Transaction.type == "Product Purchase",
+                        Transaction.description == f"Pending Chapa split payment for order #{order.id}",
+                    )
+                    .with_for_update()
+                    .first()
+                )
+                if transaction and _normalize_payment_status(transaction.status) in {"Successful", "Refunded"}:
+                    return False
+            if tx_ref and not payment_record and not order_id:
+                return False
+            if transaction and transaction.student_id != order.student_id:
                 return False
 
             product = (
@@ -1280,18 +1331,19 @@ def _release_pending_chapa_product_order(db: Session, tx_ref: str, *, expired: b
             order.status = "Expired" if expired else "Cancelled"
             order.payment_status = "Failed"
             order.expired_at = now if expired else order.expired_at
-            transaction.status = "Failed"
-            transaction.description = (
-                f"Chapa checkout expired for order #{order.id}"
-                if expired
-                else f"Chapa checkout initialization failed for order #{order.id}"
-            )
+            if transaction:
+                transaction.status = "Failed"
+                transaction.description = (
+                    f"Chapa checkout expired for order #{order.id}"
+                    if expired
+                    else f"Chapa checkout cancelled for order #{order.id}"
+                )
             return True
     except SQLAlchemyError:
         db.rollback()
         logging.getLogger("app.payments").exception(
-            "Unable to release inventory for Chapa product payment %s.",
-            tx_ref,
+            "Unable to release inventory for product payment %s.",
+            tx_ref or f"order-{order_id}",
         )
         raise HTTPException(status_code=500, detail="Unable to release product checkout inventory safely.")
 
@@ -1412,7 +1464,7 @@ async def _reconcile_pending_payments() -> None:
                     if created_at
                     else timedelta(0)
                 )
-                if verification["status"] in {"Failed", "Expired", "Cancelled"} or pending_age >= timedelta(minutes=60):
+                if verification["status"] in {"Failed", "Expired", "Cancelled"} or pending_age >= PENDING_PRODUCT_PAYMENT_TIMEOUT:
                     _release_pending_chapa_product_order(
                         db,
                         pending_transaction.tx_id,
@@ -1424,6 +1476,23 @@ async def _reconcile_pending_payments() -> None:
                     "Unable to reconcile pending Chapa product payment %s.",
                     pending_transaction.tx_id,
                 )
+        stale_pending_orders = (
+            db.query(Order.id)
+            .filter(
+                func.lower(func.trim(Order.payment_status)) == "pending",
+                func.lower(func.trim(Order.status)).in_(("pending", "legacy order", "processing")),
+                Order.created_at <= datetime.now(timezone.utc).replace(tzinfo=None) - PENDING_PRODUCT_PAYMENT_TIMEOUT,
+            )
+            .all()
+        )
+        for (order_id,) in stale_pending_orders:
+            order = db.query(Order).filter(Order.id == order_id).first()
+            if not order:
+                continue
+            _, transaction = _get_order_payment_reference(db, order.id, order.student_id)
+            if transaction and _normalize_payment_status(transaction.status) in {"Pending", "Successful", "Refunded"}:
+                continue
+            _release_pending_chapa_product_order(db, expired=True, order_id=order_id)
     except SQLAlchemyError:
         db.rollback()
         logging.getLogger("app.payments").exception("Pending payment reconciliation failed.")
@@ -7230,7 +7299,7 @@ def forgot_password(
         previous_reset.delivery_status = "invalidated"
 
     otp = _generate_otp_code()
-    now = datetime.utcnow().replace(microsecond=0)
+    now = _utc_now().replace(tzinfo=None, microsecond=0)
     expires_at = now + timedelta(minutes=10)
     reset_entry = PasswordReset(
         email=email,
@@ -16165,7 +16234,7 @@ def request_wallet_pin_reset(
         previous_reset.delivery_status = "invalidated"
 
     otp = _generate_otp_code()
-    now = datetime.utcnow().replace(microsecond=0)
+    now = _utc_now().replace(tzinfo=None, microsecond=0)
     expires_at = now + timedelta(minutes=10)
     reset_entry = PasswordReset(
         email=email,
@@ -17175,6 +17244,236 @@ def get_student_orders(
         hidden_filter,
     ).order_by(Order.created_at.desc()).all()
     return [_serialize_order(db, order) for order in orders]
+
+
+def _get_order_payment_reference(
+    db: Session,
+    order_id: int,
+    buyer_id: str,
+) -> tuple[Optional[PaymentIdempotency], Optional[Transaction]]:
+    payment_record = (
+        db.query(PaymentIdempotency)
+        .filter(
+            PaymentIdempotency.order_id == order_id,
+            PaymentIdempotency.buyer_id == buyer_id,
+        )
+        .order_by(PaymentIdempotency.created_at.desc())
+        .first()
+    )
+    if not payment_record:
+        transaction = db.query(Transaction).filter(
+            Transaction.student_id == buyer_id,
+            Transaction.type == "Product Purchase",
+            Transaction.description == f"Pending Chapa split payment for order #{order_id}",
+        ).first()
+        return None, transaction
+    transaction = db.query(Transaction).filter(
+        Transaction.tx_id == payment_record.transaction_id,
+        Transaction.student_id == buyer_id,
+    ).first()
+    return payment_record, transaction
+
+
+def _link_order_payment_transaction(
+    db: Session,
+    order: Order,
+    buyer_id: str,
+    transaction: Transaction,
+) -> PaymentIdempotency:
+    key = uuid.uuid4().hex
+    payment_record = PaymentIdempotency(
+        idempotency_key=f"{buyer_id}:chapa-product:{key}",
+        order_id=order.id,
+        buyer_id=buyer_id,
+        product_id=order.product_id,
+        transaction_id=transaction.tx_id,
+    )
+    db.add(payment_record)
+    db.commit()
+    return payment_record
+
+
+@app.post("/api/student/orders/{order_id}/checkout")
+async def resume_student_order_checkout(
+    order_id: int,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    buyer = _student_from_authorization(authorization, db)
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    if order.student_id.strip().lower() != buyer.student_id.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only retry payment for your own orders.")
+    if _normalize_payment_status(order.payment_status) != "Pending":
+        raise HTTPException(status_code=409, detail="This order is no longer awaiting payment.")
+
+    created_at = order.created_at
+    if created_at and datetime.now(timezone.utc).replace(tzinfo=None) - created_at >= PENDING_PRODUCT_PAYMENT_TIMEOUT:
+        payment_record, transaction = _get_order_payment_reference(db, order.id, buyer.student_id)
+        if transaction and _normalize_payment_status(transaction.status) == "Pending":
+            if not payment_record:
+                payment_record = _link_order_payment_transaction(db, order, buyer.student_id, transaction)
+            verification = verify_payment_with_chapa(transaction.tx_id, authorization, db)
+            if verification.get("status") == "Successful":
+                return verification
+        else:
+            _release_pending_chapa_product_order(db, expired=True, order_id=order.id)
+        raise HTTPException(status_code=409, detail="This checkout has expired. Verify its status before placing a new order.")
+
+    payment_record, transaction = _get_order_payment_reference(db, order.id, buyer.student_id)
+    if transaction and not payment_record:
+        payment_record = _link_order_payment_transaction(db, order, buyer.student_id, transaction)
+    if transaction and _normalize_payment_status(transaction.status) == "Pending":
+        verification = verify_payment_with_chapa(transaction.tx_id, authorization, db)
+        if verification.get("status") == "Successful":
+            return verification
+        if verification.get("status") != "Pending":
+            raise HTTPException(status_code=409, detail="This payment attempt is no longer pending.")
+    if transaction and (
+        _normalize_payment_type(transaction.type) != "Product Purchase"
+        or _normalize_payment_status(transaction.status) != "Pending"
+        or Decimal(str(transaction.amount)).quantize(Decimal("0.01"))
+        != (Decimal(str(_validated_payment_unit_price(order.price))) * int(order.quantity or 1)).quantize(Decimal("0.01"))
+    ):
+        raise HTTPException(status_code=409, detail="This order has no resumable pending payment.")
+
+    product = db.query(Product).filter(Product.id == order.product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="The product for this order is no longer available.")
+    seller = _payment_product_seller(db, product)
+    if not seller or seller.student_id == buyer.student_id:
+        raise HTTPException(status_code=409, detail="The listing seller could not be verified.")
+    if not order.seller_id:
+        order.seller_id = seller.student_id
+    if not order.seller_name:
+        order.seller_name = seller.name
+
+    idempotency_prefix = f"{buyer.student_id}:chapa-product:"
+    key = (
+        payment_record.idempotency_key[len(idempotency_prefix):]
+        if payment_record and payment_record.idempotency_key.startswith(idempotency_prefix)
+        else ""
+    )
+    if not transaction:
+        tx_ref = f"TX-{uuid.uuid4().hex.upper()}"
+        amount = (
+            Decimal(str(_validated_payment_unit_price(order.price)))
+            * int(order.quantity or 1)
+        ).quantize(Decimal("0.01"))
+        transaction = Transaction(
+            student_id=buyer.student_id,
+            wallet_id=None,
+            tx_id=tx_ref,
+            type="Product Purchase",
+            amount=amount,
+            description=f"Pending Chapa split payment for order #{order.id}",
+            status="Pending",
+        )
+        db.add(transaction)
+        db.flush()
+        if payment_record:
+            payment_record.transaction_id = tx_ref
+        key = uuid.uuid4().hex
+
+    if len(key) < 8:
+        key = uuid.uuid4().hex
+        db.add(PaymentIdempotency(
+            idempotency_key=f"{idempotency_prefix}{key}",
+            order_id=order.id,
+            buyer_id=buyer.student_id,
+            product_id=order.product_id,
+            transaction_id=transaction.tx_id,
+        ))
+    elif not payment_record:
+        db.add(PaymentIdempotency(
+            idempotency_key=f"{idempotency_prefix}{key}",
+            order_id=order.id,
+            buyer_id=buyer.student_id,
+            product_id=order.product_id,
+            transaction_id=transaction.tx_id,
+        ))
+
+    db.commit()
+    return await initialize_product_chapa_checkout(
+        product.id,
+        ProductCheckoutRequest(quantity=max(1, int(order.quantity or 1))),
+        idempotency_key=key,
+        authorization=authorization,
+        db=db,
+    )
+
+
+@app.post("/api/student/orders/{order_id}/verify")
+def verify_student_order_payment(
+    order_id: int,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    buyer = _student_from_authorization(authorization, db)
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    if order.student_id.strip().lower() != buyer.student_id.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only verify payment for your own orders.")
+    payment_record, transaction = _get_order_payment_reference(db, order.id, buyer.student_id)
+    if transaction and not payment_record:
+        payment_record = _link_order_payment_transaction(db, order, buyer.student_id, transaction)
+    if not payment_record or not transaction:
+        if (
+            _normalize_payment_status(order.payment_status) == "Pending"
+            and order.created_at
+            and datetime.now(timezone.utc).replace(tzinfo=None) - order.created_at >= PENDING_PRODUCT_PAYMENT_TIMEOUT
+        ):
+            _release_pending_chapa_product_order(db, expired=True, order_id=order.id)
+            order = db.query(Order).filter(Order.id == order.id).first()
+            return {
+                "success": True,
+                "status": "Failed",
+                "order_id": order.id,
+                "order": _serialize_order(db, order),
+            }
+        raise HTTPException(status_code=409, detail="No payment gateway reference is linked to this order.")
+    return verify_payment_with_chapa(transaction.tx_id, authorization, db)
+
+
+@app.post("/api/student/orders/{order_id}/cancel")
+def cancel_student_pending_order(
+    order_id: int,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    buyer = _student_from_authorization(authorization, db)
+    order = db.query(Order).filter(Order.id == order_id).first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    if order.student_id.strip().lower() != buyer.student_id.strip().lower():
+        raise HTTPException(status_code=403, detail="You can only cancel your own orders.")
+    if _normalize_payment_status(order.payment_status) != "Pending":
+        raise HTTPException(status_code=409, detail="Only unpaid pending orders can be cancelled.")
+
+    payment_record, transaction = _get_order_payment_reference(db, order.id, buyer.student_id)
+    if transaction and _normalize_payment_status(transaction.status) == "Successful":
+        raise HTTPException(status_code=409, detail="This order has already been paid and cannot be cancelled.")
+    if transaction and _normalize_payment_status(transaction.status) == "Pending":
+        if not payment_record:
+            payment_record = _link_order_payment_transaction(db, order, buyer.student_id, transaction)
+        verification = verify_payment_with_chapa(transaction.tx_id, authorization, db)
+        if verification.get("status") == "Successful":
+            raise HTTPException(status_code=409, detail="Payment was confirmed; this order can no longer be cancelled.")
+        if verification.get("status") != "Pending":
+            order = db.query(Order).filter(Order.id == order_id).first()
+            return {"success": True, "order": _serialize_order(db, order)}
+    released = _release_pending_chapa_product_order(
+        db,
+        transaction.tx_id if transaction else None,
+        expired=False,
+        order_id=order.id,
+    )
+    if not released:
+        raise HTTPException(status_code=409, detail="This order is no longer awaiting payment.")
+    order = db.query(Order).filter(Order.id == order_id).first()
+    return {"success": True, "order": _serialize_order(db, order)}
 
 
 @app.patch("/api/student/orders/{order_id}/hide")
@@ -23248,6 +23547,14 @@ def verify_payment_with_chapa(
                     tx_ref,
                     expired=gateway_status == "Expired",
                 )
+            elif (
+                transaction_type == "Product Purchase"
+                and gateway_status == "Pending"
+                and transaction.created_at
+                and datetime.now(timezone.utc).replace(tzinfo=None) - transaction.created_at
+                >= PENDING_PRODUCT_PAYMENT_TIMEOUT
+            ):
+                _release_pending_chapa_product_order(db, tx_ref, expired=True)
             else:
                 db.rollback()
                 with db.begin():

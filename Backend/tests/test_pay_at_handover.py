@@ -1,7 +1,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -185,6 +185,46 @@ def _configure_chapa_checkout(monkeypatch):
     monkeypatch.setattr(main_module, "_get_chapa_return_url", lambda: "https://market.example.test/return")
 
 
+def _create_pending_chapa_order(session_factory, product_id, *, linked=True, age_hours=0):
+    with session_factory() as db:
+        product = db.query(Product).filter_by(id=product_id).one()
+        product.stock -= 1
+        order = Order(
+            student_id="buyer-1",
+            product_id=product_id,
+            title=product.title,
+            price=product.price,
+            seller_id="seller-1",
+            seller_name="Seller",
+            quantity=1,
+            status="Pending",
+            payment_status="Pending",
+            created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=age_hours),
+        )
+        db.add(order)
+        db.flush()
+        tx_ref = f"TX-PENDING-{order.id}"
+        if linked:
+            db.add(Transaction(
+                student_id="buyer-1",
+                tx_id=tx_ref,
+                type="Product Purchase",
+                amount=Decimal("100.00"),
+                description=f"Pending Chapa split payment for order #{order.id}",
+                status="Pending",
+                created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=age_hours),
+            ))
+            db.add(PaymentIdempotency(
+                idempotency_key=f"buyer-1:chapa-product:pending-key-{order.id:03d}",
+                order_id=order.id,
+                buyer_id="buyer-1",
+                product_id=product_id,
+                transaction_id=tx_ref,
+            ))
+        db.commit()
+        return order.id, tx_ref
+
+
 def test_product_chapa_checkout_requires_active_seller_subaccount(market, monkeypatch):
     client, session_factory, product_id = market
     _configure_chapa_checkout(monkeypatch)
@@ -347,6 +387,268 @@ def test_product_chapa_checkout_timeout_returns_json_error(market, monkeypatch):
     snapshot = _snapshot(session_factory)
     assert snapshot["orders"] == 1
     assert snapshot["stock"] == 2
+
+
+def test_buyer_can_cancel_pending_order_once_and_restore_inventory(market, monkeypatch):
+    client, session_factory, product_id = market
+    order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda _tx_ref: {
+            "tx_ref": tx_ref,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Pending",
+        },
+    )
+
+    response = client.post(
+        f"/api/student/orders/{order_id}/cancel",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["order"]["status"] == "Cancelled"
+    assert response.json()["order"]["payment_status"] == "Failed"
+    with session_factory() as db:
+        assert db.query(Product).one().stock == 3
+        assert db.query(Transaction).one().status == "Failed"
+
+    duplicate = client.post(
+        f"/api/student/orders/{order_id}/cancel",
+        headers=_headers(),
+    )
+    assert duplicate.status_code == 409
+    with session_factory() as db:
+        assert db.query(Product).one().stock == 3
+
+
+def test_only_order_buyer_can_cancel_pending_order(market):
+    client, session_factory, product_id = market
+    order_id, _ = _create_pending_chapa_order(session_factory, product_id)
+
+    response = client.post(
+        f"/api/student/orders/{order_id}/cancel",
+        headers=_headers(user="seller-1"),
+    )
+
+    assert response.status_code == 403
+    with session_factory() as db:
+        assert db.query(Product).one().stock == 2
+        assert db.query(Order).one().payment_status == "Pending"
+
+
+def test_non_buyer_cannot_retry_or_verify_pending_order(market):
+    client, session_factory, product_id = market
+    order_id, _ = _create_pending_chapa_order(session_factory, product_id)
+
+    retry_response = client.post(
+        f"/api/student/orders/{order_id}/checkout",
+        headers=_headers(user="seller-1"),
+    )
+    verify_response = client.post(
+        f"/api/student/orders/{order_id}/verify",
+        headers=_headers(user="seller-1"),
+    )
+
+    assert retry_response.status_code == 403
+    assert verify_response.status_code == 403
+    with session_factory() as db:
+        assert db.query(Order).one().payment_status == "Pending"
+        assert db.query(Product).one().stock == 2
+
+
+def test_buyer_can_resume_pending_order_checkout_without_creating_another_order(market, monkeypatch):
+    client, session_factory, product_id = market
+    _create_chapa_seller_account(session_factory)
+    order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda _tx_ref: {
+            "tx_ref": tx_ref,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Pending",
+        },
+    )
+    with session_factory() as db:
+        assert datetime.now(timezone.utc).replace(tzinfo=None) - db.query(Order).filter_by(id=order_id).one().created_at < timedelta(minutes=5)
+    _configure_chapa_checkout(monkeypatch)
+
+    class ChapaResponse:
+        status_code = 200
+        is_error = False
+        text = "{}"
+
+        def json(self):
+            return {"status": "success", "data": {"checkout_url": "https://checkout.chapa.test/resume"}}
+
+    class ChapaClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, _url, *, json, **_kwargs):
+            assert json["tx_ref"] == tx_ref
+            return ChapaResponse()
+
+    monkeypatch.setattr(main_module.httpx, "AsyncClient", lambda **_kwargs: ChapaClient())
+    response = client.post(
+        f"/api/student/orders/{order_id}/checkout",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["checkout_url"] == "https://checkout.chapa.test/resume"
+    with session_factory() as db:
+        assert db.query(Order).count() == 1
+        assert db.query(Product).one().stock == 2
+        assert db.query(Transaction).one().status == "Pending"
+
+
+def test_buyer_can_resume_legacy_pending_order_without_payment_reference(market, monkeypatch):
+    client, session_factory, product_id = market
+    _create_chapa_seller_account(session_factory)
+    order_id, _ = _create_pending_chapa_order(session_factory, product_id, linked=False)
+    _configure_chapa_checkout(monkeypatch)
+    initialized_tx_refs = []
+
+    class ChapaResponse:
+        status_code = 200
+        is_error = False
+        text = "{}"
+
+        def json(self):
+            return {"status": "success", "data": {"checkout_url": "https://checkout.chapa.test/legacy"}}
+
+    class ChapaClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, _url, *, json, **_kwargs):
+            initialized_tx_refs.append(json["tx_ref"])
+            return ChapaResponse()
+
+    monkeypatch.setattr(main_module.httpx, "AsyncClient", lambda **_kwargs: ChapaClient())
+    response = client.post(
+        f"/api/student/orders/{order_id}/checkout",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["checkout_url"] == "https://checkout.chapa.test/legacy"
+    assert response.json()["tx_ref"] == initialized_tx_refs[0]
+    with session_factory() as db:
+        assert db.query(Order).count() == 1
+        assert db.query(Transaction).one().tx_id == initialized_tx_refs[0]
+        assert db.query(PaymentIdempotency).one().order_id == order_id
+        assert db.query(Product).one().stock == 2
+
+
+def test_order_verification_marks_confirmed_payment_successful(market, monkeypatch):
+    client, session_factory, product_id = market
+    order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda _tx_ref: {
+            "tx_ref": tx_ref,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Successful",
+        },
+    )
+
+    response = client.post(
+        f"/api/student/orders/{order_id}/verify",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "Successful"
+    assert response.json()["order"]["payment_status"] == "Successful"
+    with session_factory() as db:
+        order = db.query(Order).one()
+        assert order.status == "Completed"
+        assert order.payment_status == "Successful"
+        assert db.query(Transaction).one().status == "Successful"
+        assert db.query(Product).one().stock == 2
+
+
+def test_reconciliation_expires_stale_unpaid_chapa_order(market, monkeypatch):
+    _, session_factory, product_id = market
+    order_id, _ = _create_pending_chapa_order(session_factory, product_id, age_hours=2)
+    monkeypatch.setattr(main_module, "SessionLocal", session_factory)
+    monkeypatch.setattr(main_module, "get_chapa_secret_key", lambda: "test-secret")
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda tx_ref: {
+            "tx_ref": tx_ref,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Pending",
+        },
+    )
+
+    import asyncio
+    asyncio.run(main_module._reconcile_pending_payments())
+
+    with session_factory() as db:
+        order = db.query(Order).filter_by(id=order_id).one()
+        assert order.status == "Expired"
+        assert order.payment_status == "Failed"
+        assert db.query(Transaction).one().status == "Failed"
+        assert db.query(Product).one().stock == 3
+
+
+def test_reconciliation_expires_stale_unlinked_legacy_order(market, monkeypatch):
+    _, session_factory, product_id = market
+    order_id, _ = _create_pending_chapa_order(
+        session_factory,
+        product_id,
+        linked=False,
+        age_hours=2,
+    )
+    monkeypatch.setattr(main_module, "SessionLocal", session_factory)
+    monkeypatch.setattr(main_module, "get_chapa_secret_key", lambda: "test-secret")
+
+    import asyncio
+    asyncio.run(main_module._reconcile_pending_payments())
+
+    with session_factory() as db:
+        order = db.query(Order).filter_by(id=order_id).one()
+        assert order.status == "Expired"
+        assert order.payment_status == "Failed"
+        assert db.query(Product).one().stock == 3
+
+
+def test_reconciliation_keeps_stale_order_pending_when_chapa_cannot_be_reached(market, monkeypatch):
+    _, session_factory, product_id = market
+    order_id, _ = _create_pending_chapa_order(session_factory, product_id, age_hours=2)
+    monkeypatch.setattr(main_module, "SessionLocal", session_factory)
+    monkeypatch.setattr(main_module, "get_chapa_secret_key", lambda: "test-secret")
+    def chapa_unavailable(_tx_ref):
+        raise main_module.HTTPException(status_code=502, detail="Chapa unavailable")
+
+    monkeypatch.setattr(main_module, "_request_chapa_verification", chapa_unavailable)
+
+    import asyncio
+    asyncio.run(main_module._reconcile_pending_payments())
+
+    with session_factory() as db:
+        order = db.query(Order).filter_by(id=order_id).one()
+        assert order.status == "Pending"
+        assert order.payment_status == "Pending"
+        assert db.query(Transaction).one().status == "Pending"
+        assert db.query(Product).one().stock == 2
 
 
 def test_product_chapa_checkout_omits_nonpositive_split_override(market, monkeypatch):

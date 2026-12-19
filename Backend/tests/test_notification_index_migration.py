@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import OperationalError
 
 from app import database
@@ -180,6 +181,33 @@ class MysqlDdlLockRetryTests(unittest.TestCase):
 
         self.assertEqual(len(attempts), 1)
         sleep.assert_not_called()
+
+
+class LegacyModelColumnMigrationTests(unittest.TestCase):
+    def test_adds_missing_columns_before_schema_drift_check(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE categories (id INTEGER PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE notifications (id INTEGER PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE transactions (id INTEGER PRIMARY KEY)"))
+
+        with patch.object(database, "engine", engine):
+            database._migrate_missing_legacy_model_columns()
+            database._migrate_missing_legacy_model_columns()
+
+        expected_columns = {
+            "categories": "is_active",
+            "notifications": "image_url",
+            "transactions": "is_hidden",
+        }
+        inspector = inspect(engine)
+        for table_name, column_name in expected_columns.items():
+            with self.subTest(table=table_name):
+                column_names = {
+                    column["name"] for column in inspector.get_columns(table_name)
+                }
+                self.assertIn(column_name, column_names)
 
 
 if __name__ == "__main__":

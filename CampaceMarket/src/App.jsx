@@ -235,6 +235,7 @@ function AppContent() {
       : getProductIdFromReturnTo(`${window.location.pathname}${window.location.search}${window.location.hash}`)
   ));
   const [returnToSellerHubOnProductBack, setReturnToSellerHubOnProductBack] = useState(false);
+  const [returnToBuyerBrowseOnProductBack, setReturnToBuyerBrowseOnProductBack] = useState(false);
   const [pendingProductAction, setPendingProductAction] = useState(null);
   const [pendingSellerProductEdit, setPendingSellerProductEdit] = useState(null);
   const [pendingMessagesProductId, setPendingMessagesProductId] = useState(null);
@@ -836,21 +837,27 @@ function AppContent() {
     window.history.replaceState({}, '', '/dashboard?tab=home');
   }, []);
 
-  const handleStudentTabChange = useCallback((tab, mode = tab === 'seller' ? 'seller' : tab === 'buyer' ? 'buyer' : studentMode, section = null) => {
+  const handleStudentTabChange = useCallback((tab, mode = tab === 'seller' ? 'seller' : tab === 'buyer' ? 'buyer' : studentMode, section) => {
+    const nextSection = section === undefined && studentDashboardLink.tab === tab
+      ? studentDashboardLink.section
+      : section;
     setStudentMode(mode);
     const url = new URL(window.location.href);
     if (url.pathname.replace(/\/+$/, '').toLowerCase() === '/dashboard' && (mode === 'buyer' || mode === 'seller')) {
       url.searchParams.set('mode', mode);
+      if (tab === 'buyer' && nextSection) {
+        url.searchParams.set('tab', nextSection === 'search' ? 'marketplace' : nextSection);
+      }
       window.history.replaceState(window.history.state, '', url);
     }
     if (studentDashboardLink.tab === tab) {
-      setStudentDashboardLink((link) => ({ ...link, section, mode }));
+      setStudentDashboardLink((link) => ({ ...link, section: nextSection, mode }));
       setStudentTab(tab);
       return;
     }
-    setStudentDashboardLink({ tab, section, itemId: null, mode });
+    setStudentDashboardLink({ tab, section: nextSection, itemId: null, mode });
     setStudentTab(tab);
-  }, [studentDashboardLink.tab, studentMode]);
+  }, [studentDashboardLink, studentMode]);
 
   const handleNavigate = (view, params = {}) => {
     const dashboardLink = typeof view === 'string' ? parseOrderDashboardLink(view) : null;
@@ -908,8 +915,13 @@ function AppContent() {
       const productId = params.productId ?? params.product_id ?? null;
       if (params.returnTo === 'seller-hub') {
         setReturnToSellerHubOnProductBack(true);
+        setReturnToBuyerBrowseOnProductBack(false);
+      } else if (params.returnTo === 'buyer-browse') {
+        setReturnToSellerHubOnProductBack(false);
+        setReturnToBuyerBrowseOnProductBack(true);
       } else if (currentView !== 'home') {
         setReturnToSellerHubOnProductBack(false);
+        setReturnToBuyerBrowseOnProductBack(false);
       }
       setPendingMessagesProductId(null);
       setPendingProductId(productId);
@@ -1241,6 +1253,11 @@ function AppContent() {
                   setPendingProductId(null);
                   setPendingProductAction(null);
                   handleNavigate('/dashboard?tab=seller');
+                } : returnToBuyerBrowseOnProductBack ? () => {
+                  setReturnToBuyerBrowseOnProductBack(false);
+                  setPendingProductId(null);
+                  setPendingProductAction(null);
+                  handleNavigate('/dashboard?mode=buyer&tab=browse');
                 } : undefined}
                 onPendingProductActionHandled={() => {
                   clearPendingProductAction();

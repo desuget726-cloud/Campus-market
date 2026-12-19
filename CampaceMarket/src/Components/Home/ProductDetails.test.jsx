@@ -150,8 +150,17 @@ describe('ProductDetails guest actions', () => {
         expect.stringContaining('/api/student/cart'),
         expect.objectContaining({ method: 'POST' }),
       );
+      expect(mockSetCartItems).toHaveBeenCalled();
+      expect(onNavigate).toHaveBeenLastCalledWith('/dashboard?mode=buyer&tab=cart');
     });
-    expect(mockSetCartItems).toHaveBeenCalled();
+    const cartRequest = globalThis.fetch.mock.calls.find(([url, options]) => (
+      String(url).includes('/api/student/cart') && options?.method === 'POST'
+    ));
+    expect(JSON.parse(cartRequest[1].body)).toEqual({
+      student_id: 'buyer-1',
+      product_id: 42,
+      quantity: 1,
+    });
   });
 
   it('shows admin listing controls without buyer or report actions', async () => {

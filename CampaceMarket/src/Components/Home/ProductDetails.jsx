@@ -496,6 +496,7 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
         addedItem,
       ]);
       setCartStatus('Product added to cart successfully.');
+      onNavigate?.('/dashboard?mode=buyer&tab=cart');
     } catch (error) {
       const detail = error.message;
       setCartStatus(typeof detail === 'string' ? detail : 'Unable to add this product to your cart.');

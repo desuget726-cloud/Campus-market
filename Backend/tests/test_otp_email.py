@@ -68,24 +68,52 @@ class OtpEmailTests(unittest.TestCase):
         )
         return response, tasks
 
-    def test_mysql_password_reset_expiry_migration_removes_auto_update(self):
+    def _run_mysql_password_reset_expiry_migration(self, column):
         engine = MagicMock()
         engine.dialect.name = "mysql"
-        engine.connect.return_value.__enter__.return_value.execute.return_value.mappings.return_value.first.return_value = {
-            "data_type": "datetime",
-            "datetime_precision": None,
-            "extra": "on update CURRENT_TIMESTAMP",
-        }
+        engine.connect.return_value.__enter__.return_value.execute.return_value.mappings.return_value.first.return_value = column
+        migration_connection = MagicMock()
+        engine.begin.return_value.__enter__.return_value = migration_connection
 
         with patch.object(database_module, "engine", engine):
             database_module._migrate_password_reset_expiry_column()
 
-        migration_statement = engine.begin.return_value.__enter__.return_value.execute.call_args.args[0]
-        self.assertIn(
-            "ALTER TABLE password_resets MODIFY COLUMN expires_at DATETIME NOT NULL",
-            str(migration_statement),
+        return [
+            str(call.args[0])
+            for call in migration_connection.execute.call_args_list
+        ]
+
+    def test_mysql_password_reset_expiry_migration_enforces_utc_datetime(self):
+        unsafe_schemas = (
+            {
+                "data_type": "datetime",
+                "extra": "on update CURRENT_TIMESTAMP",
+            },
+            {
+                "data_type": "timestamp",
+                "extra": "",
+            },
         )
+        for column in unsafe_schemas:
+            with self.subTest(column=column):
+                statements = self._run_mysql_password_reset_expiry_migration(column)
+                self.assertIn(
+                    "ALTER TABLE password_resets MODIFY COLUMN expires_at DATETIME NOT NULL",
+                    statements,
+                )
+                self.assertIn("SET SESSION time_zone = '+00:00'", statements)
+
         self.assertIsNone(PasswordReset.__table__.c.expires_at.onupdate)
+
+    def test_mysql_password_reset_expiry_migration_skips_normalized_column(self):
+        statements = self._run_mysql_password_reset_expiry_migration({
+            "data_type": "datetime",
+            "is_nullable": "NO",
+            "column_default": None,
+            "extra": "",
+        })
+
+        self.assertFalse(any("ALTER TABLE password_resets" in statement for statement in statements))
 
     def test_localhost_forgot_password_ignores_shared_ip_bucket(self):
         db = self._create_password_reset_db(include_student=True)

@@ -374,6 +374,7 @@ describe('admin dashboard default section', () => {
     });
 
     it.each([
+      ['/dashboard?mode=buyer&tab=cart', 'buyer', 'cart'],
       ['/dashboard/orders', 'buyer', 'orders'],
       ['/dashboard/payments', 'buyer', 'payments'],
       ['/dashboard/settings', 'settings', 'none'],

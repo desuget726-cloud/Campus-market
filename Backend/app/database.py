@@ -163,32 +163,57 @@ def _migrate_password_reset_expiry_column() -> None:
 
     with engine.connect() as connection:
         expiry_column = connection.execute(text(
-            "SELECT DATA_TYPE AS data_type, DATETIME_PRECISION AS datetime_precision, "
-            "EXTRA AS extra FROM information_schema.COLUMNS "
+            "SELECT DATA_TYPE AS data_type, IS_NULLABLE AS is_nullable, "
+            "COLUMN_DEFAULT AS column_default, EXTRA AS extra "
+            "FROM information_schema.COLUMNS "
             "WHERE TABLE_SCHEMA = DATABASE() "
             "AND TABLE_NAME = 'password_resets' AND COLUMN_NAME = 'expires_at'"
         )).mappings().first()
 
-    if not expiry_column or "on update current_timestamp" not in str(
-        expiry_column["extra"] or ""
-    ).lower():
+    if not expiry_column:
         return
 
-    data_type = expiry_column["data_type"].lower()
-    if data_type not in {"datetime", "timestamp"}:
-        raise RuntimeError(
-            f"Unsupported password_resets.expires_at type for MySQL migration: {data_type}"
-        )
-    precision = expiry_column["datetime_precision"]
-    column_type = f"{data_type.upper()}({int(precision)})" if precision is not None else data_type.upper()
-    with engine.begin() as connection:
-        connection.execute(text(
-            f"ALTER TABLE password_resets "
-            f"MODIFY COLUMN expires_at {column_type} NOT NULL"
-        ))
-    logging.getLogger("app.startup").info(
-        "Removed automatic update behavior from password_resets.expires_at."
+    data_type = str(expiry_column["data_type"]).lower()
+    needs_migration = (
+        data_type != "datetime"
+        or str(expiry_column.get("is_nullable", "NO")).upper() == "YES"
+        or expiry_column.get("column_default") is not None
+        or "on update" in str(expiry_column.get("extra") or "").lower()
     )
+    if not needs_migration:
+        return
+
+    with engine.begin() as connection:
+        session_time_zone = connection.execute(
+            text("SELECT @@SESSION.time_zone")
+        ).scalar_one()
+        connection.execute(text("SET SESSION time_zone = '+00:00'"))
+        try:
+            connection.execute(text(
+                "ALTER TABLE password_resets "
+                "MODIFY COLUMN expires_at DATETIME NOT NULL"
+            ))
+        finally:
+            connection.execute(
+                text("SET SESSION time_zone = :time_zone"),
+                {"time_zone": session_time_zone},
+            )
+    logging.getLogger("app.startup").info(
+        "Normalized password_resets.expires_at to UTC DATETIME without automatic update behavior."
+    )
+
+
+def _migrate_missing_legacy_model_columns() -> None:
+    """Add model columns omitted by older startup compatibility migrations."""
+    existing_tables = set(inspect(engine).get_table_names())
+    additions = (
+        ("categories", "is_active", "BOOLEAN NOT NULL DEFAULT TRUE"),
+        ("notifications", "image_url", "VARCHAR(500) NULL"),
+        ("transactions", "is_hidden", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    )
+    for table_name, column_name, definition in additions:
+        if table_name in existing_tables:
+            _add_column_if_missing(table_name, column_name, definition)
 
 
 def missing_model_columns(table_names: Optional[Iterable[str]] = None) -> dict[str, list[str]]:
@@ -365,6 +390,7 @@ def _init_db_once() -> None:
                         "ALTER TABLE password_resets "
                         "MODIFY COLUMN otp_code VARCHAR(64) NOT NULL"
                     ))
+    _migrate_missing_legacy_model_columns()
     if "audit_logs" in inspector.get_table_names():
         audit_log_additions = {
             "user_agent": "VARCHAR(255) NULL",

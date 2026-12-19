@@ -36,8 +36,20 @@ test('seller moderation deep links resolve the report ID and section', () => {
 
 test('mode-based buyer and seller links map to dashboard sections', () => {
   assert.deepEqual(
+    parseStudentDashboardLink('/dashboard?mode=buyer&tab=browse'),
+    { tab: 'buyer', section: 'browse', itemId: null, mode: 'buyer' },
+  );
+  assert.deepEqual(
     parseStudentDashboardLink('/dashboard?mode=buyer&tab=marketplace'),
     { tab: 'buyer', section: 'search', itemId: null, mode: 'buyer' },
+  );
+  assert.deepEqual(
+    parseStudentDashboardLink('/dashboard?mode=buyer&tab=payments'),
+    { tab: 'buyer', section: 'payments', itemId: null, mode: 'buyer' },
+  );
+  assert.deepEqual(
+    parseStudentDashboardLink('/dashboard?mode=buyer&tab=reports-support'),
+    { tab: 'buyer', section: 'reports-support', itemId: null, mode: 'buyer' },
   );
   assert.deepEqual(
     parseStudentDashboardLink('/dashboard?mode=seller&tab=add_product'),
