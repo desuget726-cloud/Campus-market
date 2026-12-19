@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AdminSupportInbox from './AdminSupportInbox';
 
@@ -133,13 +133,13 @@ describe('AdminSupportInbox', () => {
       expect(screen.getByLabelText('Status').value).toBe('In Progress');
     });
 
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A public reply' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reply to student' }), { target: { value: 'A public reply' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send public reply' }));
     expect(await screen.findByText('A public reply')).toBeTruthy();
 
     fireEvent.click(screen.getByLabelText('Internal note'));
     expect(await screen.findByText('Private internal note')).toBeTruthy();
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'An internal note' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Internal note reply' }), { target: { value: 'An internal note' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save internal note' }));
     expect(await screen.findByText('An internal note')).toBeTruthy();
 
@@ -157,6 +157,76 @@ describe('AdminSupportInbox', () => {
         body: 'An internal note',
         is_internal: true,
       });
+    });
+  });
+
+  it('filters the queue by search and status and exposes queue alerts in a drawer', async () => {
+    window.localStorage.setItem('campaceSession', JSON.stringify({ access_token: 'test-token' }));
+    const tickets = [
+      {
+        id: 1,
+        ticket_number: 'SUP-0001',
+        subject: 'Payment question',
+        category: 'Payments',
+        status: 'Open',
+        name: 'Aster Student',
+        user_id: 'MAU1001',
+        created_at: '2026-10-01T12:00:00',
+        is_unseen: false,
+        overdue: false,
+      },
+      {
+        id: 2,
+        ticket_number: 'SUP-0002',
+        subject: 'Listing help',
+        category: 'Listings',
+        status: 'In Progress',
+        name: 'Dawit Student',
+        user_id: 'MAU1002',
+        created_at: '2026-10-02T12:00:00',
+        is_unseen: true,
+        overdue: true,
+      },
+    ];
+    const requests = [];
+    const fetchMock = vi.fn(async (input, options = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input.url, 'http://localhost');
+      const method = options.method || 'GET';
+      requests.push({ url, method });
+
+      if (url.pathname === '/support/tickets' && method === 'GET') {
+        return jsonResponse({ items: tickets, counters: { Open: 1, 'In Progress': 1 } });
+      }
+      if (url.pathname === '/support/canned-responses') return jsonResponse([]);
+      if (url.pathname === '/support/notifications') {
+        return jsonResponse({ items: [{ id: 7, title: 'New ticket', message: 'A student needs help.', is_read: false }] });
+      }
+      if (url.pathname === '/support/notifications/read-all' && method === 'POST') {
+        return jsonResponse({ success: true });
+      }
+      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<AdminSupportInbox />);
+    expect(await screen.findByRole('button', { name: /SUP-0001/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /SUP-0002/ })).toBeTruthy();
+
+    const statusTabs = screen.getByRole('navigation', { name: 'Filter tickets by status' });
+    fireEvent.click(within(statusTabs).getByRole('button', { name: /In Progress/ }));
+    expect(screen.queryByRole('button', { name: /SUP-0001/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /SUP-0002/ })).toBeTruthy();
+
+    fireEvent.click(within(statusTabs).getByRole('button', { name: /^All/ }));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tickets' }), { target: { value: 'MAU1001' } });
+    expect(screen.getByRole('button', { name: /SUP-0001/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /SUP-0002/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Queue Alerts/ }));
+    expect(screen.getByRole('dialog', { name: 'Queue alerts' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all as seen' }));
+    await waitFor(() => {
+      expect(requests.some((request) => request.url.pathname === '/support/notifications/read-all' && request.method === 'POST')).toBe(true);
     });
   });
 });
