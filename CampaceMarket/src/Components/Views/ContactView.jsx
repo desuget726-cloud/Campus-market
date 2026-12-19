@@ -5,7 +5,7 @@ import './ContactView.css';
 const faqs = [
   ['How do I get a refund?', 'Open a support ticket with your order details. We will review the transaction and apply the marketplace refund policy.'],
   ['What if a seller does not deliver?', 'Keep the conversation on Campace Market, then open a Dispute ticket with the order number and any evidence.'],
-  ['When is a marketplace order created?', 'Only after you pay the seller from your wallet at handover. If you do not meet or decide not to buy, no order is created and no money is charged.'],
+  ['When is a marketplace order created?', 'An order is created when you start checkout and remains pending until Chapa confirms payment. After payment, funds stay held until you inspect the item and confirm campus handover, which triggers the seller payout.'],
   ['How do I report a scam or dispute?', 'Choose Dispute or Other in the support form and attach screenshots, receipts, or relevant messages.'],
   ['How quickly will I hear back?', 'The support team typically responds within 24 hours.'],
 ];
@@ -45,7 +45,7 @@ const ContactView = ({ user }) => {
                 <strong className="block text-slate-900">Email</strong>desuget726@gmail.com
               </a>
               <a className="block rounded-2xl bg-slate-50 p-4 transition hover:bg-emerald-50" href="tel:+251962714305">
-                <strong className="block text-slate-900">Phone</strong>0962714305
+                <strong className="block text-slate-900">Phone</strong>+251 962714305
               </a>
               <a className="block rounded-2xl bg-slate-50 p-4 transition hover:bg-emerald-50" href="https://t.me/+pMJYhK3QZv4xYmZk" target="_blank" rel="noreferrer">
                 <strong className="block text-slate-900">Telegram</strong>https://t.me/+pMJYhK3QZv4xYmZk

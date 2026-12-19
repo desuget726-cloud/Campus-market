@@ -466,6 +466,7 @@ function StudentDashboard({
   const sellerChatParticipantsRef = useRef({});
   const paymentVerificationStartedRef = useRef(false);
   const depositAutoChecksRef = useRef(new Set());
+  const autoVerifiedPendingOrderIdsRef = useRef(new Set());
   const depositAutoCheckCleanupRef = useRef(new Set());
   const depositVerificationHandlerRef = useRef(null);
   const typingTimeoutRef = useRef(null);
@@ -1139,6 +1140,9 @@ function StudentDashboard({
         setOrders((previous) => previous.map((item) => (
           String(item.id) === String(updatedOrder.id) ? updatedOrder : item
         )));
+        setSelectedOrder((previous) => (
+          String(previous?.id) === String(updatedOrder.id) ? updatedOrder : previous
+        ));
       }
       const message = data.status === 'Successful'
         ? 'Payment confirmed.'
@@ -1197,6 +1201,58 @@ function StudentDashboard({
         [order.id]: { action: null, message: error.message || 'Unable to cancel this order.' },
       }));
       notifyError(error, `student-order-cancel-${order.id}`);
+      await loadOrdersView(showHiddenOrders);
+    } finally {
+      setPendingOrderActions((previous) => ({
+        ...previous,
+        [order.id]: { ...previous[order.id], action: null },
+      }));
+    }
+  };
+
+  const handleConfirmOrderReceipt = async (order) => {
+    if (!order?.id) return;
+    const token = getStudentSessionToken();
+    setPendingOrderActions((previous) => ({
+      ...previous,
+      [order.id]: { action: 'confirm_receipt', message: '' },
+    }));
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/student/orders/${encodeURIComponent(order.id)}/confirm-receipt`,
+        {
+          method: 'POST',
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        },
+      );
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail = data.detail;
+        throw new Error(typeof detail === 'string' ? detail : detail?.message || 'Unable to confirm handover.');
+      }
+      if (data.order) {
+        setOrders((previous) => previous.map((item) => (
+          String(item.id) === String(data.order.id) ? data.order : item
+        )));
+        setSelectedOrder((previous) => (
+          String(previous?.id) === String(data.order.id) ? data.order : previous
+        ));
+      }
+      const message = data.payout?.status === 'completed'
+        ? 'Receipt confirmed. The seller payout has been released.'
+        : 'Receipt confirmed. The seller payout is being processed.';
+      setPendingOrderActions((previous) => ({
+        ...previous,
+        [order.id]: { action: null, message },
+      }));
+      notifySuccess(message, `student-order-receipt-${order.id}`);
+      await loadOrdersView(showHiddenOrders);
+    } catch (error) {
+      setPendingOrderActions((previous) => ({
+        ...previous,
+        [order.id]: { action: null, message: error.message || 'Unable to confirm handover.' },
+      }));
+      notifyError(error, `student-order-receipt-${order.id}`);
       await loadOrdersView(showHiddenOrders);
     } finally {
       setPendingOrderActions((previous) => ({
@@ -1480,7 +1536,7 @@ function StudentDashboard({
     paymentVerificationStartedRef.current = true;
     if (transactionReference) depositAutoChecksRef.current.add(transactionReference);
     setActiveTab('buyer');
-    setBuyerTab('payments');
+    setBuyerTab(transactionReference ? 'orders' : 'payments');
     let isMounted = true;
     let verificationTimeoutId;
 
@@ -1586,6 +1642,7 @@ function StudentDashboard({
               );
               callbackUrl.searchParams.delete('trx_ref');
               callbackUrl.searchParams.delete('tx_ref');
+              callbackUrl.searchParams.delete('ref_id');
               callbackUrl.searchParams.delete('status');
               window.history.replaceState(
                 {},
@@ -1628,6 +1685,7 @@ function StudentDashboard({
 
             callbackUrl.searchParams.delete('trx_ref');
             callbackUrl.searchParams.delete('tx_ref');
+            callbackUrl.searchParams.delete('ref_id');
             callbackUrl.searchParams.delete('status');
             window.history.replaceState(
               {},
@@ -1673,6 +1731,76 @@ function StudentDashboard({
     // The dashboard refresh function is intentionally excluded because it is recreated on render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getStudentSessionToken, user?.studentId]);
+
+  useEffect(() => {
+    if (activeTab !== 'buyer' || buyerTab !== 'orders' || ordersLoading) return undefined;
+    const now = Date.now();
+    const returnParams = new URLSearchParams(window.location.search);
+    const returnedTransactionReference = returnParams.get('tx_ref')
+      || returnParams.get('trx_ref')
+      || returnParams.get('ref_id');
+    const recentPendingOrders = orders.filter((order) => {
+      const orderStatus = String(order.fulfillment_status || order.status || '').trim().toLowerCase();
+      const paymentStatus = String(order.payment_status || order.pay_status || '').trim().toLowerCase();
+      if (
+        orderStatus !== 'pending'
+        || paymentStatus !== 'pending'
+        || !order.payment_reference
+        || String(order.payment_reference) === returnedTransactionReference
+        || autoVerifiedPendingOrderIdsRef.current.has(String(order.id))
+      ) return false;
+      const createdAt = Date.parse(order.created_at || '');
+      return Number.isFinite(createdAt) && now >= createdAt && now - createdAt <= 24 * 60 * 60 * 1000;
+    }).slice(0, 5);
+    if (!recentPendingOrders.length) return undefined;
+
+    const token = getStudentSessionToken();
+    if (!token) return undefined;
+    recentPendingOrders.forEach((order) => {
+      autoVerifiedPendingOrderIdsRef.current.add(String(order.id));
+    });
+
+    let isMounted = true;
+    Promise.all(recentPendingOrders.map(async (order) => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/student/orders/${encodeURIComponent(order.id)}/verify`,
+          { method: 'POST', headers: { Authorization: `Bearer ${token}` } },
+        );
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.detail?.message || data.detail || 'Unable to verify this Chapa payment.');
+        }
+        return { order: data.order, status: data.status, orderId: order.id };
+      } catch (error) {
+        console.error(`Automatic payment verification failed for order #${order.id}:`, error);
+        autoVerifiedPendingOrderIdsRef.current.delete(String(order.id));
+        return null;
+      }
+    })).then((results) => {
+      if (!isMounted) return;
+      const verifiedOrders = new Map(
+        results.filter((result) => result?.order).map((result) => [String(result.order.id), result.order]),
+      );
+      if (verifiedOrders.size) {
+        setOrders((currentOrders) => currentOrders.map((currentOrder) => (
+          verifiedOrders.get(String(currentOrder.id)) || currentOrder
+        )));
+      }
+      results.forEach((result) => {
+        if (result?.status === 'Successful') {
+          notifySuccess(
+            `Payment confirmed for order #${result.orderId}.`,
+            `student-order-auto-verify-${result.orderId}`,
+          );
+        }
+      });
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeTab, buyerTab, getStudentSessionToken, orders, ordersLoading]);
 
   const sellerStatusSummary = (() => {
     if (!myListings.length) {
@@ -5322,6 +5450,10 @@ function StudentDashboard({
                   onViewReceipt={handleViewPaymentReceipt}
                   onDownloadReceipt={handleDownloadPaymentReceipt}
                   onPrintReceipt={handlePrintPaymentReceipt}
+                  onConfirmReceipt={handleConfirmOrderReceipt}
+                  confirmingReceipt={pendingOrderActions[selectedOrder.id]?.action === 'confirm_receipt'}
+                  onVerifyPayment={handleVerifyPendingOrderPayment}
+                  verifyingPayment={pendingOrderActions[selectedOrder.id]?.action === 'verify'}
                   reviewRating={reviewRating}
                   setReviewRating={setReviewRating}
                   reviewComment={reviewComment}
@@ -5750,9 +5882,17 @@ function StudentDashboard({
                       <div className="space-y-5">
                         {orders.map((order) => {
                           const orderStatus = normalizeOrderStatus(order.fulfillment_status || order.status || 'Processing');
-                          const orderStatusLabel = orderStatus === 'Pending' ? 'Legacy order' : orderStatus;
                           const paymentStatus = normalizePaymentStatus(order.payment_status || order.paymentStatus || order.pay_status || 'Pending');
-                          const isPaymentPending = paymentStatus === 'Pending';
+                          const isAwaitingPayment = orderStatus === 'Pending'
+                            && paymentStatus === 'Pending'
+                            && Boolean(order.payment_reference);
+                          const isLegacyPendingOrder = orderStatus === 'Pending' && !order.payment_reference;
+                          const orderStatusLabel = isAwaitingPayment
+                            ? 'Awaiting Payment'
+                            : isLegacyPendingOrder
+                              ? 'Legacy order'
+                            : orderStatus;
+                          const awaitingHandover = orderStatus === 'Processing' && paymentStatus === 'Successful';
                           const sellerId = order.seller_id || order.sellerId || order.seller;
                           const sellerName = order.seller_name || order.sellerName || order.seller || 'Campus Seller';
                           const refunded = isOrderRefunded(order);
@@ -5768,12 +5908,23 @@ function StudentDashboard({
                                   <h4 className="mt-2 text-xl font-bold text-slate-900">{order.title || order.product_title || 'Campus Purchase'}</h4>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${orderStatus === 'Disputed' || refunded ? 'bg-rose-100 text-rose-700' : 'bg-blue-50 text-blue-700'}`}>{orderStatusLabel}</span>
-                                  <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${refunded || ['Failed', 'Expired', 'Cancelled'].includes(paymentStatus) ? 'bg-rose-100 text-rose-700' : isPaymentPending ? 'border border-amber-300 bg-amber-100 text-amber-900' : paymentStatus === 'Successful' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>
-                                    {isPaymentPending ? 'Awaiting Payment' : paymentStatus}
-                                  </span>
-                                  <button type="button" onClick={() => { setSelectedOrder({ id: order.id }); fetchOrderDetails(order.id); }} className="rounded-full bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700">View Order</button>
-                                  {isPaymentPending && (
+                                  <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${isAwaitingPayment ? 'border border-amber-300 bg-amber-100 text-amber-900' : orderStatus === 'Disputed' || refunded ? 'bg-rose-100 text-rose-700' : 'bg-blue-50 text-blue-700'}`}>{orderStatusLabel}</span>
+                                  {!isAwaitingPayment && (
+                                    <span className={`rounded-full px-3 py-1.5 text-xs font-semibold ${refunded || ['Failed', 'Expired', 'Cancelled'].includes(paymentStatus) ? 'bg-rose-100 text-rose-700' : paymentStatus === 'Successful' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>
+                                      {paymentStatus}
+                                    </span>
+                                  )}
+                                  {awaitingHandover && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleConfirmOrderReceipt(order)}
+                                      disabled={orderActionBusy}
+                                      className="rounded-full bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60"
+                                    >
+                                      {orderAction.action === 'confirm_receipt' ? 'Confirming…' : 'Confirm Receipt / Handover'}
+                                    </button>
+                                  )}
+                                  {isAwaitingPayment && (
                                     <>
                                       <button
                                         type="button"
@@ -5785,14 +5936,6 @@ function StudentDashboard({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => handleVerifyPendingOrderPayment(order)}
-                                        disabled={orderActionBusy}
-                                        className="rounded-full border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-bold text-sky-800 hover:bg-sky-100 disabled:cursor-wait disabled:opacity-60"
-                                      >
-                                        {orderAction.action === 'verify' ? 'Verifying…' : 'Verify Payment'}
-                                      </button>
-                                      <button
-                                        type="button"
                                         onClick={() => handleCancelPendingOrder(order)}
                                         disabled={orderActionBusy}
                                         className="rounded-full border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:cursor-wait disabled:opacity-60"
@@ -5801,13 +5944,19 @@ function StudentDashboard({
                                       </button>
                                     </>
                                   )}
-                                  <button type="button" onClick={() => handleOrderVisibility(order)} className="rounded-full border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100">{showHiddenOrders ? 'Unhide' : 'Hide'}</button>
+                                  <button type="button" onClick={() => { setSelectedOrder({ id: order.id }); fetchOrderDetails(order.id); }} className="rounded-full bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-700">View Order</button>
+                                  {!isAwaitingPayment && <button type="button" onClick={() => handleOrderVisibility(order)} className="rounded-full border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100">{showHiddenOrders ? 'Unhide' : 'Hide'}</button>}
                                 </div>
                               </div>
 
-                              {isPaymentPending && (
+                              {isAwaitingPayment && (
                                 <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                                   Complete payment to confirm this order, or cancel if it is no longer needed.
+                                </div>
+                              )}
+                              {awaitingHandover && (
+                                <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+                                  Payment confirmed. Funds are held securely until you inspect and confirm the campus handover.
                                 </div>
                               )}
                               {orderAction.message && (

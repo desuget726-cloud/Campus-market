@@ -81,7 +81,7 @@ function PrintableReceipt({ receipt, includeBuyerEmail = false, supportEmail = '
   );
 }
 
-function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', onBack, onRefresh, onRaiseDispute, onViewSellerProfile, onDisputeResponse, paymentReceipt = null, paymentReceiptLoading = false, paymentReceiptError = '', onViewReceipt, onDownloadReceipt, onPrintReceipt, reviewRating = 5, setReviewRating, reviewComment = '', setReviewComment, onSubmitReview, isSubmittingReview = false, reviewFeedback = '', supportEmail = 'support@campus.edu.et' }) {
+function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', onBack, onRefresh, onRaiseDispute, onViewSellerProfile, onDisputeResponse, onConfirmReceipt, confirmingReceipt = false, onVerifyPayment, verifyingPayment = false, paymentReceipt = null, paymentReceiptLoading = false, paymentReceiptError = '', onViewReceipt, onDownloadReceipt, onPrintReceipt, reviewRating = 5, setReviewRating, reviewComment = '', setReviewComment, onSubmitReview, isSubmittingReview = false, reviewFeedback = '', supportEmail = 'support@campus.edu.et' }) {
   const [sellerResponse, setSellerResponse] = useState('');
   const [sellerResponseError, setSellerResponseError] = useState('');
   const [sellerResponseLoading, setSellerResponseLoading] = useState(false);
@@ -218,25 +218,31 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
   const rawStatus = order.status || order.fulfillment_status || 'Pending';
   const normalizedRawStatus = String(rawStatus).trim().toLowerCase();
   const isLegacyPrePaymentStatus = [
-    'pending',
     'waiting for acceptance',
     'accepted',
-    'processing',
     'ready for pickup',
     'ready_for_pickup',
     'ready to meet',
     'out for delivery',
-    'cancelled',
-    'canceled',
-    'expired',
     'returned',
   ].includes(normalizedRawStatus);
   const status = isLegacyPrePaymentStatus ? 'Legacy order' : rawStatus;
   const isSellerRejected = String(status).toLowerCase() === 'rejected';
-  const statusLabel = isSellerRejected ? 'Legacy rejected order' : status;
   const paymentStatus = order.payment_status || order.pay_status || 'Pending';
   const normalizedPaymentStatus = String(paymentStatus).toLowerCase();
   const paymentSuccessful = normalizedPaymentStatus === 'successful';
+  const awaitingPayment = String(status).trim().toLowerCase() === 'pending'
+    && normalizedPaymentStatus === 'pending'
+    && Boolean(order.payment_reference);
+  const isLegacyPendingOrder = String(status).trim().toLowerCase() === 'pending'
+    && !order.payment_reference;
+  const statusLabel = isSellerRejected
+    ? 'Legacy rejected order'
+    : awaitingPayment
+      ? 'Awaiting Payment'
+      : isLegacyPendingOrder
+        ? 'Legacy order'
+        : status;
   const paymentRefunded = normalizedPaymentStatus === 'refunded';
   const timeline = TIMELINE;
   let currentIndex = paymentSuccessful ? 1 : 0;
@@ -252,6 +258,7 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
   const hasDispute = order.dispute_status !== null && order.dispute_status !== undefined;
   const hasActiveDispute = ['OPEN', 'UNDER_REVIEW'].includes(String(order.dispute_status || dispute?.status || '').toUpperCase());
   const canDispute = isBuyer && !hasActiveDispute && status === 'Completed' && Boolean(order.can_report_problem);
+  const awaitingHandoverConfirmation = isBuyer && status === 'Processing' && paymentSuccessful;
   const isRefunded = isOrderRefunded(order) || ['REFUNDED', 'REFUND'].includes(String(order.payment_status || order.payout_status || '').toUpperCase());
   const paymentHeading = hasActiveDispute ? 'Seller funds frozen - under review' : isRefunded ? 'Payment refunded' : paymentSuccessful ? 'Payment completed' : paymentStatus;
   const paymentMessage = hasActiveDispute
@@ -259,8 +266,16 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
     : isRefunded
       ? 'This legacy order was refunded to the buyer.'
       : paymentSuccessful
-        ? 'Payment was completed for this order.'
-        : 'No payment has been recorded for this legacy order.';
+        ? status === 'Completed'
+          ? String(order.payout_status || '').toLowerCase() === 'paid'
+            ? 'Campus handover is confirmed and the seller payout has been released.'
+            : String(order.payout_status || '').toLowerCase() === 'failed'
+              ? 'Campus handover is confirmed, but the seller payout failed and needs support follow-up.'
+              : 'Campus handover is confirmed. The seller payout is being processed.'
+          : 'Payment is confirmed. Funds are held securely until you confirm campus handover.'
+        : awaitingPayment
+          ? 'Payment is still pending. Complete payment to confirm this order.'
+          : 'No payment has been recorded for this legacy order.';
   const submitSellerResponse = async (event) => {
     event.preventDefault();
     const response = sellerResponse.trim();
@@ -302,7 +317,7 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
           <div className="flex flex-wrap gap-2">
             <span className="rounded-full border border-indigo-100 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-800">Order: {statusLabel}</span>
             <span className={`rounded-full border px-3.5 py-2 text-xs font-bold ${paymentSuccessful ? 'border-emerald-100 bg-emerald-50 text-emerald-800' : paymentRefunded ? 'border-rose-100 bg-rose-50 text-rose-800' : 'border-slate-200 bg-slate-50 text-slate-700'}`}>
-              Payment: {paymentRefunded ? 'Refunded' : paymentSuccessful ? 'Successful (Chapa Split)' : paymentStatus}
+              Payment: {paymentRefunded ? 'Refunded' : paymentSuccessful ? 'Successful (Chapa)' : paymentStatus}
             </span>
             <button type="button" onClick={onRefresh} className="rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-600 transition hover:border-sky-200 hover:text-sky-800">
               Refresh
@@ -389,7 +404,7 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
                 <p className="text-xs font-bold uppercase tracking-[0.18em] text-slate-400">Payment summary</p>
                 <h2 className="mt-1 text-lg font-black text-slate-950">{paymentHeading}</h2>
               </div>
-              {paymentSuccessful && <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">CHAPA SPLIT</span>}
+              {paymentSuccessful && <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[10px] font-bold text-emerald-700">CHAPA CHECKOUT</span>}
             </div>
             <p className="mt-2 text-sm leading-5 text-slate-500">{paymentMessage}</p>
             <dl className="mt-5 space-y-3 text-sm">
@@ -406,6 +421,25 @@ function OrderDetailsView({ order, role = 'buyer', loading = false, error = '', 
 
         <footer className="border-t border-slate-100 bg-slate-50/70 px-5 py-5 sm:px-7">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+            {awaitingHandoverConfirmation && (
+              <div className="min-w-0 flex-1 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                <p className="text-sm font-bold text-amber-950">Payment confirmed and held securely.</p>
+                <p className="mt-1 text-xs leading-5 text-amber-900">Confirm only after you inspect and receive the item at campus handover. This triggers the seller payout.</p>
+                <button type="button" onClick={() => onConfirmReceipt?.(order)} disabled={confirmingReceipt} className="mt-3 rounded-full bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-60">
+                  {confirmingReceipt ? 'Confirming receipt…' : 'Confirm Receipt / Handover'}
+                </button>
+              </div>
+            )}
+            {awaitingPayment && (
+              <button
+                type="button"
+                onClick={() => onVerifyPayment?.(order)}
+                disabled={verifyingPayment}
+                className="rounded-full border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 transition hover:border-slate-400 hover:text-slate-900 disabled:cursor-wait disabled:opacity-60"
+              >
+                {verifyingPayment ? 'Checking payment…' : 'Check payment status'}
+              </button>
+            )}
             {isBuyer && status === 'Completed' && (
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">

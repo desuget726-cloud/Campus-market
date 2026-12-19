@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { Check, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { API_BASE_URL, IMAGE_PLACEHOLDER, resolveImageUrl } from '../../config';
 import { useLanguage } from '../../context/LanguageContext';
@@ -143,7 +143,6 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
   const [offerAmount, setOfferAmount] = useState('');
   const [showPayModal, setShowPayModal] = useState(false);
   const [paySummary, setPaySummary] = useState(null);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('telebirr');
   const [payStatusMessage, setPayStatusMessage] = useState('');
   const [payError, setPayError] = useState('');
   const [payLoading, setPayLoading] = useState(false);
@@ -630,7 +629,6 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
         },
         body: JSON.stringify({
           quantity: selectedQuantity,
-          payment_method: selectedPaymentMethod,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -1609,7 +1607,7 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
             {payResult ? (
               <div className="mt-6 space-y-4">
                 <p className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 font-bold text-emerald-800">
-                  Payment completed. Order #{payResult.order_id} is Completed.
+                  Payment confirmed. Order #{payResult.order_id} is held securely until campus handover.
                 </p>
                 <p className="text-sm text-slate-600">You can report a problem within 24 hours if needed.</p>
                 <button type="button" onClick={() => { setShowPayModal(false); onNavigate?.(buildOrderDashboardUrl(payResult.order_id)); }} className="w-full rounded-full bg-slate-900 py-3 font-bold text-white hover:bg-slate-800">View my orders</button>
@@ -1644,56 +1642,27 @@ function ProductDetails({ product, currentUser, pendingAction, onPendingActionHa
                 {!paySummary && <p className="mt-5 text-sm text-slate-500">Loading payment summary…</p>}
                 {paySummary && (
                   <form onSubmit={submitProductPayment} className="mt-5 space-y-5">
-                    <div>
-                      <div className="mb-3 flex items-center justify-between gap-3">
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">Payment method</p>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">Choose one to continue</span>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2.5" role="group" aria-label="Choose a payment method">
+                    <div className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">Accepted on Chapa</p>
+                      <div className="mt-3 flex flex-wrap gap-2">
                         {[
-                          { id: 'telebirr', label: 'Telebirr', provider: 'telebirr' },
-                          { id: 'cbe_birr', label: 'CBE Birr', provider: 'cbeBirr' },
-                          { id: 'cbe_bank', label: 'CBE Bank', provider: 'cbe' },
-                        ].map(({ id, label, provider }) => {
-                          const isSelected = selectedPaymentMethod === id;
-                          return (
-                            <button
-                              key={id}
-                              type="button"
-                              aria-label={label}
-                              aria-pressed={isSelected}
-                              onClick={() => setSelectedPaymentMethod(id)}
-                              className={`relative flex min-h-28 transform flex-col items-center justify-center gap-2 rounded-xl p-3 text-xs font-bold transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 ${
-                                isSelected
-                                  ? 'scale-[1.02] border-2 border-emerald-500 bg-emerald-50/20 text-emerald-900 shadow-sm dark:text-emerald-300'
-                                  : 'border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              {isSelected && (
-                                <span aria-hidden="true" className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm">
-                                  <Check className="h-3 w-3" strokeWidth={3} />
-                                </span>
-                              )}
-                              <span className={`transition-transform duration-200 ${isSelected ? 'scale-110' : ''}`}>
-                                <PaymentProviderLogo provider={provider} className="h-10 w-10 rounded-lg border border-slate-100 bg-white" />
-                              </span>
-                              <span className="text-center text-[11px] sm:text-xs">{label}</span>
-                            </button>
-                          );
-                        })}
+                          { label: 'Telebirr', provider: 'telebirr' },
+                          { label: 'CBE Birr', provider: 'cbeBirr' },
+                          { label: 'CBE Bank', provider: 'cbe' },
+                        ].map(({ label, provider }) => (
+                          <span key={label} className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            <PaymentProviderLogo provider={provider} className="h-6 w-6 rounded-full border border-slate-100 bg-white" />
+                            {label}
+                          </span>
+                        ))}
                       </div>
                     </div>
+                    <p className="text-sm leading-5 text-slate-600 dark:text-slate-300">You will choose your payment method and complete payment securely on Chapa.</p>
                     <button type="submit" disabled={payLoading} className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 px-6 py-3.5 text-sm font-semibold text-white shadow-lg shadow-emerald-900/15 transition-all duration-200 hover:-translate-y-0.5 hover:from-emerald-700 hover:to-emerald-800 hover:shadow-emerald-900/25 active:translate-y-0 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50">
                       {!payLoading && <LockKeyhole aria-hidden="true" className="h-4 w-4" />}
                       {payLoading
                         ? 'Opening Chapa…'
-                        : `Pay ${Number(paySummary.total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB via ${
-                          selectedPaymentMethod === 'telebirr'
-                            ? 'Telebirr'
-                            : selectedPaymentMethod === 'cbe_birr'
-                              ? 'CBE Birr'
-                              : 'CBE Bank'
-                        }`}
+                        : `Proceed to Pay ${Number(paySummary.total).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB with Chapa`}
                     </button>
                   </form>
                 )}

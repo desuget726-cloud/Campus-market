@@ -154,7 +154,7 @@ class LegacyOrderHistoryTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         receipt = response.json()
-        self.assertEqual(receipt["payment_method"], "Chapa Split Payment")
+        self.assertEqual(receipt["payment_method"], "Chapa Hosted Checkout")
         self.assertEqual(receipt["transaction_reference"], tx_ref)
         self.assertEqual(receipt["total_paid"], 100.0)
-        self.assertEqual(receipt["payment_message"], "The buyer paid through Chapa Split Payment.")
+        self.assertIn("Campus handover is confirmed", receipt["payment_message"])

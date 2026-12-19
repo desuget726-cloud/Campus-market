@@ -61,14 +61,15 @@
 
   .top-bar-group {
     width: 100%;
-    justify-content: space-between;
   }
 
   .top-bar-contacts {
-    gap: 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 12px;
   }
 
   .top-bar-links {
-    gap: 8px;
+    justify-content: center;
   }
 }

@@ -5,7 +5,15 @@ import { useLanguage } from '../../context/LanguageContext';
 import { API_BASE_URL, IMAGE_PLACEHOLDER, resolveImageUrl } from '../../config';
 import { useCart } from '../../context/CartContext';
 
-function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadCount, onNotificationClick, notificationDrawerOpen = false, onAdminSettingsClick, activeStudentMode, variant = 'public' }) {
+const primaryNavigationItems = [
+  { label: 'Home', view: 'home' },
+  { label: 'About', view: 'about' },
+  { label: 'Services', view: 'services' },
+  { label: 'Safety', view: 'safety' },
+  { label: 'Contact', view: 'contact' },
+];
+
+function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadCount, onNotificationClick, notificationDrawerOpen = false, onAdminSettingsClick, activeStudentMode, activePage, variant = 'public' }) {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -68,6 +76,11 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
   const handleSearchSubmit = (event) => {
     event.preventDefault();
     onProductSearch?.(searchText.trim());
+  };
+  const handlePrimaryNavigation = (event, view) => {
+    event.preventDefault();
+    onNavigate(view);
+    setIsMobileMenuOpen(false);
   };
 
   useEffect(() => {
@@ -243,51 +256,69 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
       ref={headerRef}
       className="site-navbar sticky top-0 z-50 h-[72px] w-full shrink-0 border-b border-slate-800 text-white shadow-sm"
     >
-      <div ref={headerRef} className="mx-auto flex h-full w-full max-w-[1600px] min-w-0 items-center gap-2 px-2 sm:gap-3 sm:px-4 lg:gap-5 lg:px-6">
-
-        {isDashboardLayout && (
-          <button
-            type="button"
-            aria-label="Open dashboard navigation"
-            aria-controls={isAdmin ? 'admin-sidebar' : 'student-sidebar'}
-            onClick={() => window.dispatchEvent(new Event('campace:toggle-dashboard-sidebar'))}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 lg:hidden"
-          >
-            <Menu className="h-5 w-5" aria-hidden="true" />
-          </button>
-        )}
-
-        <div className="flex shrink-0 items-center gap-2 max-[400px]:gap-1">
+      <div className="flex h-full w-full min-w-0 items-center justify-between gap-2 px-4 max-[360px]:px-3 sm:gap-4 lg:px-6">
+        <div className="flex shrink-0 items-center gap-2 max-[360px]:gap-1">
+          {isDashboardLayout && (
+            <button
+              type="button"
+              aria-label="Open dashboard navigation"
+              aria-controls={isAdmin ? 'admin-sidebar' : 'student-sidebar'}
+              onClick={() => window.dispatchEvent(new Event('campace:toggle-dashboard-sidebar'))}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-[360px]:h-8 max-[360px]:w-8 lg:hidden"
+            >
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            </button>
+          )}
           <button type="button" aria-label="Go to marketplace" className="flex shrink-0 cursor-pointer items-center gap-2 bg-transparent text-left max-[500px]:gap-1" onClick={() => onNavigate('home')}>
             <img
               src={logs}
               alt="UniXchange logo"
-              className="notranslate h-9 w-9 shrink-0 rounded-full border-2 border-white/80 bg-white/90 object-cover p-1 shadow-md sm:h-11 sm:w-11"
+              className="notranslate h-9 w-9 shrink-0 rounded-full border-2 border-white/80 bg-white/90 object-cover p-1 shadow-md sm:h-10 sm:w-10"
             />
             <span className="notranslate whitespace-nowrap text-base font-black tracking-tight text-white max-[500px]:hidden sm:text-lg">UniXchange</span>
           </button>
         </div>
 
+        {!shouldShowNavbarSearch && (
+          <nav aria-label="Main navigation" className="hidden min-w-0 flex-1 items-center justify-center gap-0.5 lg:flex xl:gap-1">
+            {primaryNavigationItems.map(({ label, view }) => (
+              <a
+                key={view}
+                href={view === 'home' ? '/' : `#${view}`}
+                aria-current={activePage === view ? 'page' : undefined}
+                onClick={(event) => handlePrimaryNavigation(event, view)}
+                className={`whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 xl:px-3 ${
+                  activePage === view
+                    ? 'bg-white/15 text-white shadow-[inset_0_-2px_0_rgba(255,255,255,0.95)]'
+                    : 'text-white/90 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                {label}
+              </a>
+            ))}
+          </nav>
+        )}
+
         {shouldShowNavbarSearch && (
-          <form onSubmit={handleSearchSubmit} role="search" className="mx-1 flex min-w-[4rem] max-w-[42rem] flex-1 justify-center sm:mx-3 lg:mx-6">
-            <div className="flex h-9 w-full min-w-0 overflow-hidden rounded-lg bg-white shadow-sm sm:h-10">
+          <form onSubmit={handleSearchSubmit} role="search" className="mx-auto flex min-w-0 max-w-xl flex-1 justify-center max-[639px]:hidden">
+            <div className="flex h-10 w-full min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm transition focus-within:border-sky-300 focus-within:ring-2 focus-within:ring-sky-200">
               <input
                 type="search"
                 aria-label="Search products"
                 placeholder="Search products"
                 value={searchText}
                 onChange={(event) => setSearchText(event.target.value)}
-                className="min-w-0 flex-1 bg-white px-2 text-xs text-slate-900 outline-none placeholder:text-slate-500 sm:px-4 sm:text-sm"
+                className="min-w-0 flex-1 bg-white px-3 text-sm text-slate-900 outline-none placeholder:text-slate-500 sm:px-4"
               />
-              <button type="submit" aria-label="Search" title="Search products" className="flex w-9 shrink-0 items-center justify-center bg-sky-600 text-white transition hover:bg-sky-700 sm:w-12">
-                <Search className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+              <button type="submit" aria-label="Search" title="Search products" className="flex h-full w-10 shrink-0 items-center justify-center bg-sky-600 text-white transition hover:bg-sky-700 active:bg-sky-800 sm:w-12">
+                <Search className="h-5 w-5" aria-hidden="true" />
               </button>
             </div>
           </form>
         )}
 
         {/* Right side: Login/Register OR Profile Dropdown */}
-        <div className="relative ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
+        <div className="relative ml-auto flex shrink-0 items-center gap-1 sm:gap-2.5 lg:gap-3">
           {!user && !isDashboardLayout && (
             <button
               type="button"
@@ -295,35 +326,35 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
               aria-expanded={isMobileMenuOpen}
               aria-controls="mobile-navigation"
               onClick={() => setIsMobileMenuOpen((isOpen) => !isOpen)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 md:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-white transition hover:bg-white/10 active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 lg:hidden max-[360px]:h-8 max-[360px]:w-8"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
           )}
           {user ? (
             // Logged In Dropdown View
-            <div className="relative flex min-w-0 max-w-full items-center gap-2 sm:gap-3 max-[400px]:gap-1">
+            <div className="relative flex shrink-0 items-center gap-1 max-[360px]:gap-0.5 sm:gap-2.5 lg:gap-3">
               {!isAdmin && (
                 <button
                   type="button"
                   aria-label={isSellerModeActive ? 'Browse Market' : 'Sell an Item'}
                   onClick={isSellerModeActive ? handleBrowseClick : handleSellClick}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-white text-sm font-semibold text-sky-600 shadow-sm transition hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:w-auto sm:px-3"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1 rounded-lg bg-white text-sm font-semibold text-sky-600 shadow-sm transition hover:bg-slate-100 active:bg-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white md:w-auto md:px-3 max-[360px]:h-8 max-[360px]:w-8"
                   title={isSellerModeActive ? 'Browse Market' : 'Sell an Item'}
                 >
                   {isSellerModeActive
                     ? <ShoppingBag className="h-4 w-4" aria-hidden="true" />
                     : <Plus className="h-4 w-4" aria-hidden="true" />}
-                  <span className="hidden sm:inline">{isSellerModeActive ? 'Browse Market' : 'Sell an Item'}</span>
+                  <span className="hidden md:inline">{isSellerModeActive ? 'Browse Market' : 'Sell an Item'}</span>
                 </button>
               )}
-              <div className="hidden sm:block">{languageSelector}</div>
+              <div className="hidden md:block">{languageSelector}</div>
               <button
                 type="button"
                 onClick={() => onNavigate(isAdmin ? 'admin-dashboard' : '/dashboard?tab=messages', isAdmin ? { tab: 'support' } : undefined)}
                 aria-label="Messages"
                 title="Messages"
-                className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-[360px]:h-8 max-[360px]:w-8"
               >
                 <MessageCircle className="h-5 w-5" aria-hidden="true" />
                 {!isAdmin && unreadMessageCount > 0 && (
@@ -338,7 +369,7 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
                   onClick={() => onNavigate('/dashboard?mode=buyer&tab=cart')}
                   aria-label="Cart"
                   title="Cart"
-                  className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                  className="relative inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white transition hover:bg-white/10 active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-[360px]:h-8 max-[360px]:w-8"
                 >
                   <ShoppingCart className="h-5 w-5" aria-hidden="true" />
                   {cartCount > 0 && (
@@ -355,7 +386,7 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
                 aria-haspopup="dialog"
                 aria-expanded={notificationDrawerOpen}
                 aria-controls="notification-drawer"
-                className="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-white transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                className="relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-white transition hover:bg-white/10 active:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 max-[360px]:h-8 max-[360px]:w-8"
                 title="Notifications"
               >
                 <Bell className="h-5 w-5" aria-hidden="true" />
@@ -366,14 +397,14 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
                 )}
               </button>
 
-              <div className="relative">
-                <div className="flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-1 py-1 text-left transition hover:bg-white/15 sm:gap-2 sm:px-2">
+              <div className="relative min-w-0 shrink-0">
+                <div className="flex h-10 max-w-full items-center gap-1 whitespace-nowrap rounded-lg border border-white/20 bg-white/10 px-1 text-left transition hover:bg-white/15 active:bg-white/20 sm:gap-2 sm:px-2">
                   <button
                     type="button"
                     aria-label="Open account menu"
                     onClick={() => setIsDropdownOpen((prev) => !prev)}
                     aria-expanded={isDropdownOpen}
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-white/70 bg-white transition hover:ring-2 hover:ring-sky-300 sm:h-9 sm:w-9"
+                    className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-white/70 bg-white transition hover:ring-2 hover:ring-sky-300"
                   >
                     {avatarSrc ? (
                       <img src={resolvedAvatarSrc} alt="" className="h-full w-full object-cover" onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = IMAGE_PLACEHOLDER; }} />
@@ -386,13 +417,13 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
                   <button
                     type="button"
                     onClick={() => setIsDropdownOpen((prev) => !prev)}
-                    className="flex cursor-pointer items-center gap-1 text-left sm:gap-2"
+                    className="flex min-w-0 cursor-pointer items-center gap-1 text-left sm:gap-2"
                     title="Account Menu"
                     aria-expanded={isDropdownOpen}
                     aria-label="Open account menu"
                   >
-                    <div className="hidden leading-tight lg:block">
-                      <div className="text-sm font-bold leading-tight text-white">{displayName}</div>
+                    <div className="hidden min-w-0 max-w-36 leading-tight lg:block">
+                      <div className="truncate text-sm font-bold leading-tight text-white" title={displayName}>{displayName}</div>
                       <div className="mt-0.5 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-300">{displayRole}</div>
                     </div>
                     <ChevronDown className={`h-4 w-4 text-white transition-transform duration-200 ${isDropdownOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -513,10 +544,27 @@ function Navbar({ onNavigate, onProductSearch, user, userRole, onLogout, unreadC
             type="button"
             aria-label="Close mobile navigation"
             onClick={() => setIsMobileMenuOpen(false)}
-            className="fixed inset-0 z-40 bg-black/40 md:hidden"
+            className="fixed inset-0 z-40 bg-black/40 lg:hidden"
           />
-          <aside id="mobile-navigation" className="absolute left-0 right-0 top-full z-50 mx-3 mt-2 w-auto rounded-xl bg-slate-900 p-2 text-white shadow-lg md:hidden" aria-label="Mobile navigation">
+          <aside id="mobile-navigation" className="absolute left-0 right-0 top-full z-50 mx-3 mt-2 w-auto max-w-[calc(100vw-1.5rem)] rounded-xl bg-slate-900 p-2 text-white shadow-lg lg:hidden" aria-label="Mobile navigation">
             <div className="flex flex-col gap-2 px-4">
+              {!shouldShowNavbarSearch && (
+                <nav aria-label="Main navigation" className="flex flex-col gap-1 border-b border-white/15 pb-2">
+                  {primaryNavigationItems.map(({ label, view }) => (
+                    <a
+                      key={view}
+                      href={view === 'home' ? '/' : `#${view}`}
+                      aria-current={activePage === view ? 'page' : undefined}
+                      onClick={(event) => handlePrimaryNavigation(event, view)}
+                      className={`whitespace-nowrap rounded-lg px-3 py-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 ${
+                        activePage === view ? 'bg-white/15 text-white' : 'text-white/90 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </a>
+                  ))}
+                </nav>
+              )}
               <button
                 type="button"
                 onClick={() => {

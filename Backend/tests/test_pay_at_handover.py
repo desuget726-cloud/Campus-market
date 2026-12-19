@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from starlette.requests import Request
 
 from app import main as main_module
 from app.database import Base, get_db
@@ -183,6 +185,14 @@ def _configure_chapa_checkout(monkeypatch):
         ),
     )
     monkeypatch.setattr(main_module, "_get_chapa_return_url", lambda: "https://market.example.test/return")
+    monkeypatch.setattr(
+        main_module,
+        "_get_chapa_product_return_url",
+        lambda tx_ref=None: (
+            "https://market.example.test/dashboard?mode=buyer&tab=orders"
+            + (f"&tx_ref={tx_ref}" if tx_ref else "")
+        ),
+    )
 
 
 def _create_pending_chapa_order(session_factory, product_id, *, linked=True, age_hours=0):
@@ -576,10 +586,125 @@ def test_order_verification_marks_confirmed_payment_successful(market, monkeypat
     assert response.json()["order"]["payment_status"] == "Successful"
     with session_factory() as db:
         order = db.query(Order).one()
-        assert order.status == "Completed"
+        assert order.status == "Processing"
         assert order.payment_status == "Successful"
-        assert db.query(Transaction).one().status == "Successful"
+        assert order.is_funds_released is False
+
+
+def test_confirm_receipt_releases_seller_net_payout_once(market, monkeypatch):
+    client, session_factory, product_id = market
+    _create_chapa_seller_account(session_factory)
+    order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
+    with session_factory() as db:
+        order = db.query(Order).filter_by(id=order_id).one()
+        order.seller_commission = Decimal("10.00")
+        order.commission_rate = Decimal("10.0000")
+        db.commit()
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda reference: {
+            "tx_ref": reference,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Successful",
+        },
+    )
+    verified = client.get(f"/api/payment/verify/{tx_ref}", headers=_headers())
+    assert verified.status_code == 200, verified.text
+
+    class PayoutAdapter:
+        def __init__(self):
+            self.created = []
+            self.verified = []
+
+        def create_transfer(self, **kwargs):
+            self.created.append(kwargs)
+            return SimpleNamespace(status="processing", provider_reference="CHAPA-TRANSFER-1")
+
+        def get_transfer_status(self, reference):
+            self.verified.append(reference)
+            return SimpleNamespace(status="completed", provider_reference="CHAPA-TRANSFER-1")
+
+    adapter = PayoutAdapter()
+    monkeypatch.setattr(main_module, "get_payout_adapter", lambda _code: adapter)
+    monkeypatch.setattr(main_module, "_decrypt_payout_account_number", lambda _account: "1234567890")
+
+    first = client.post(
+        f"/api/student/orders/{order_id}/confirm-receipt",
+        headers=_headers(),
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["order"]["status"] == "Completed"
+    assert first.json()["order"]["payout_status"] == "Paid"
+    assert first.json()["payout"]["status"] == "completed"
+    assert adapter.created[0]["amount"] == "90.00"
+
+    replay = client.post(
+        f"/api/student/orders/{order_id}/confirm-receipt",
+        headers=_headers(),
+    )
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["payout"]["status"] == "completed"
+    assert len(adapter.created) == 1
+
+    with session_factory() as db:
+        order = db.query(Order).filter_by(id=order_id).one()
+        assert order.payment_status == "Successful"
+        assert order.status == "Completed"
+        assert order.is_funds_released is True
+        payout = db.query(main_module.PayoutTransaction).one()
+        assert payout.amount == Decimal("90.00")
+        assert payout.status == "completed"
+        assert db.query(Transaction).filter_by(tx_id=f"ORDER-PAYOUT-{order_id}").count() == 1
+        assert db.query(Transaction).filter_by(tx_id=f"ORDER-PAYOUT-{order_id}").one().status == "Successful"
         assert db.query(Product).one().stock == 2
+
+    with session_factory() as db:
+        payout = db.query(main_module.PayoutTransaction).one()
+        payout.status = "processing"
+        db.query(Order).filter_by(id=order_id).one().is_funds_released = False
+        db.query(Transaction).filter_by(tx_id=f"ORDER-PAYOUT-{order_id}").one().status = "Processing"
+        db.commit()
+        payout_id = payout.id
+
+    monkeypatch.setattr(main_module, "SessionLocal", session_factory)
+    summary = asyncio.run(main_module._reconcile_pending_payouts([payout_id]))
+    assert summary["completed"] == 1
+    with session_factory() as db:
+        assert db.query(Order).filter_by(id=order_id).one().is_funds_released is True
+        assert db.query(Transaction).filter_by(tx_id=f"ORDER-PAYOUT-{order_id}").one().status == "Successful"
+
+        payout = db.query(main_module.PayoutTransaction).one()
+        payout.status = "processing"
+        db.query(Order).filter_by(id=order_id).one().is_funds_released = False
+        db.commit()
+
+    webhook_body = json.dumps({
+        "reference": f"ORDER-PAYOUT-{order_id}",
+        "transfer_id": "CHAPA-TRANSFER-1",
+        "status": "success",
+    }).encode()
+    webhook_signature = main_module._compute_chapa_body_signature("webhook-secret", webhook_body)
+
+    async def receive_webhook():
+        return {"type": "http.request", "body": webhook_body, "more_body": False}
+
+    webhook_request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/webhooks/payout-provider",
+            "headers": [(b"x-chapa-signature", webhook_signature.encode())],
+        },
+        receive_webhook,
+    )
+    monkeypatch.setattr(main_module, "get_chapa_webhook_secret", lambda: "webhook-secret")
+    with session_factory() as db:
+        webhook_result = asyncio.run(main_module.handle_payout_provider_webhook(webhook_request, db=db))
+    assert webhook_result["status"] == "completed"
+    with session_factory() as db:
+        assert db.query(Order).filter_by(id=order_id).one().is_funds_released is True
 
 
 def test_reconciliation_expires_stale_unpaid_chapa_order(market, monkeypatch):
@@ -690,9 +815,9 @@ def test_product_chapa_checkout_omits_nonpositive_split_override(market, monkeyp
     )
 
     assert response.status_code == 200, response.text
-    assert captured_payload["subaccounts"] == {"id": "subaccount-123"}
-    assert captured_payload["payment_options"] == "cbe"
-    assert captured_payload["meta"] == {"payment_method": "cbe_bank"}
+    assert "subaccounts" not in captured_payload
+    assert "payment_options" not in captured_payload
+    assert "meta" not in captured_payload
 
 
 def test_product_return_verification_settles_and_returns_updated_order(market, monkeypatch):
@@ -753,18 +878,18 @@ def test_product_return_verification_settles_and_returns_updated_order(market, m
     assert verification["status"] == "Successful"
     assert verification["transaction_type"] == "Product Purchase"
     assert verification["order"]["id"] == verification["order_id"]
-    assert verification["order"]["status"] == "Completed"
+    assert verification["order"]["status"] == "Processing"
     assert verification["order"]["payment_status"] == "Successful"
     assert verified_references == [tx_ref]
     with session_factory() as db:
         transaction = db.query(Transaction).filter_by(tx_id=tx_ref).one()
         order = db.query(Order).filter_by(id=verification["order_id"]).one()
         assert transaction.status == "Successful"
-        assert order.status == "Completed"
+        assert order.status == "Processing"
         assert order.payment_status == "Successful"
 
 
-def test_product_chapa_split_checkout_and_webhook_do_not_credit_seller_wallet(market, monkeypatch):
+def test_product_chapa_checkout_holds_funds_and_webhook_is_idempotent(market, monkeypatch):
     client, session_factory, product_id = market
     _create_chapa_seller_account(session_factory)
     _configure_chapa_checkout(monkeypatch)
@@ -805,11 +930,20 @@ def test_product_chapa_split_checkout_and_webhook_do_not_credit_seller_wallet(ma
     checkout = response.json()
     assert checkout["checkout_url"] == "https://checkout.chapa.test/pay"
     assert captured_payload["amount"] == "200.00"
-    assert captured_payload["subaccounts"] == {
-        "id": "subaccount-123",
-        "split_type": "percentage",
-        "split_value": "1.0000",
-    }
+    assert captured_payload["return_url"] == (
+        f"https://market.example.test/dashboard?mode=buyer&tab=orders&tx_ref={checkout['tx_ref']}"
+    )
+    pending_orders = client.get(
+        "/api/student/orders",
+        params={"student_id": "buyer-1"},
+        headers=_headers(),
+    )
+    assert pending_orders.status_code == 200
+    assert pending_orders.json()[0]["fulfillment_status"] == "Pending"
+    assert pending_orders.json()[0]["payment_status"] == "Pending"
+    assert pending_orders.json()[0]["payment_reference"] == checkout["tx_ref"]
+    assert "subaccounts" not in captured_payload
+    assert "payment_options" not in captured_payload
     assert _snapshot(session_factory)["stock"] == 1
 
     tx_ref = checkout["tx_ref"]
@@ -850,14 +984,28 @@ def test_product_chapa_split_checkout_and_webhook_do_not_credit_seller_wallet(ma
     with session_factory() as db:
         order = db.query(Order).one()
         transaction = db.query(Transaction).filter_by(tx_id=tx_ref).one()
-        assert order.status == "Completed"
+        assert order.status == "Processing"
         assert order.payment_status == "Successful"
+        assert order.is_funds_released is False
         assert order.seller_commission == Decimal("2.00")
         assert transaction.status == "Successful"
         assert db.query(Wallet).filter_by(student_id="seller-1").one().balance == Decimal("0.00")
         assert db.query(Wallet).filter_by(student_id="buyer-1").one().balance == Decimal("500.00")
         commission_balance = db.query(SystemSetting).filter_by(key="system_wallet_balance").one()
         assert Decimal(commission_balance.value) == Decimal("2.00")
+        buyer_notification = db.query(Notification).filter_by(
+            student_id="buyer-1",
+            title="Payment confirmed",
+        ).one()
+        seller_notification = db.query(Notification).filter_by(
+            student_id="seller-1",
+            title="New paid order",
+        ).one()
+        assert "held securely until you confirm campus handover" in buyer_notification.message
+        assert "buyer-1" in seller_notification.message
+        assert "Used Textbook" in seller_notification.message
+        assert "quantity 2" in seller_notification.message
+        assert "200.00 ETB" in seller_notification.message
 
 
 def test_cart_total_matches_customer_checkout_total(market):

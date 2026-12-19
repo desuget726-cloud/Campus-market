@@ -6,6 +6,7 @@ import LoginForm from './Components/Authontication/LoginForm';
 import HomeView from './Components/Home/HomeView';
 import AboutView from './Components/Views/AboutView';
 import ServicesView from './Components/Views/ServicesView';
+import SafetyView from './Components/Views/SafetyView';
 import ContactView from './Components/Views/ContactView';
 import SellerProfileView from './Components/Views/SellerProfileView';
 import Footer from './Components/Layout/Footer';
@@ -84,6 +85,23 @@ const getStudentDashboardLink = () => {
   if (orderLink?.hasOrderParameter) return orderLink;
   return parseStudentDashboardLink(window.location.href)
     || { tab: 'home', section: null, itemId: null };
+};
+const getChapaReturnTo = () => {
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (pathname !== '/dashboard' && !pathname.startsWith('/dashboard/')) {
+    return null;
+  }
+  const params = new URLSearchParams(window.location.search);
+  if (!params.get('tx_ref') && !params.get('trx_ref') && !params.get('ref_id')) return null;
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+};
+const redirectToLoginPreservingChapaReturn = () => {
+  const returnTo = getChapaReturnTo();
+  window.history.replaceState(
+    {},
+    '',
+    returnTo ? `/login?returnTo=${encodeURIComponent(returnTo)}` : '/login',
+  );
 };
 
 const getStoredAdminTab = () => {
@@ -326,7 +344,7 @@ function AppContent() {
           : 'Session expired, please log in again';
     setLoginMessage(message);
     if (expiredDueToInactivity) notifyInfo('Logged out due to inactivity.', 'session-inactivity-logout');
-    window.history.replaceState({}, '', '/login');
+    redirectToLoginPreservingChapaReturn();
   }, []);
 
   useEffect(() => {
@@ -460,7 +478,7 @@ function AppContent() {
           setUserRole(null);
           setIsStudentSessionVerified(false);
           setCurrentView('login');
-          window.history.replaceState({}, '', '/login');
+          redirectToLoginPreservingChapaReturn();
           return;
         }
 
@@ -471,7 +489,7 @@ function AppContent() {
           setUserRole(null);
           setIsStudentSessionVerified(false);
           setCurrentView('login');
-          window.history.replaceState({}, '', '/login');
+          redirectToLoginPreservingChapaReturn();
           return;
         }
 
@@ -676,21 +694,37 @@ function AppContent() {
     const loginParams = new URLSearchParams(window.location.search);
     const returnTo = normalizeInternalReturnTo(loginParams.get('returnTo'));
     const returnOrderLink = returnTo ? parseOrderDashboardLink(returnTo) : null;
-    const shouldOpenOrder = role === 'student' && Boolean(returnOrderLink?.hasOrderParameter);
+    const returnDashboardLink = returnTo ? parseStudentDashboardLink(returnTo) : null;
+    const returnHasPaymentReference = returnTo
+      ? (() => {
+        const returnParams = new URL(returnTo, window.location.origin).searchParams;
+        return Boolean(returnParams.get('tx_ref') || returnParams.get('trx_ref') || returnParams.get('ref_id'));
+      })()
+      : false;
+    const shouldOpenPaymentOrders = role === 'student'
+      && returnDashboardLink?.tab === 'buyer'
+      && returnDashboardLink.section === 'orders'
+      && returnHasPaymentReference;
+    const shouldOpenOrder = role === 'student'
+      && (Boolean(returnOrderLink?.hasOrderParameter) || shouldOpenPaymentOrders);
     const redirectDestination = loginParams.get('redirect');
     const shouldOpenSellerHub = redirectDestination === 'post-item' && role === 'student';
     const shouldOpenBuyerHub = redirectDestination === 'browse-market' && role === 'student';
     const productId = getProductIdFromReturnTo(returnTo) || productAction?.returnTo || null;
     const nextView = productId ? 'home' : role === 'admin' ? 'admin-dashboard' : 'student-dashboard';
-    const nextStudentTab = !productId && shouldOpenOrder
-      ? returnOrderLink.tab
+    const nextStudentTab = !productId && shouldOpenPaymentOrders
+      ? 'buyer'
+      : !productId && shouldOpenOrder
+        ? returnOrderLink.tab
       : !productId && shouldOpenSellerHub
         ? 'seller'
         : !productId && shouldOpenBuyerHub
           ? 'buyer'
           : 'home';
-    const nextStudentMode = shouldOpenOrder
-      ? returnOrderLink.tab
+    const nextStudentMode = shouldOpenPaymentOrders
+      ? 'buyer'
+      : shouldOpenOrder
+        ? returnOrderLink.tab
       : shouldOpenSellerHub
         ? 'seller'
         : shouldOpenBuyerHub
@@ -707,7 +741,7 @@ function AppContent() {
     setDashboardTab('home');
     setStudentTab(nextStudentTab);
     setStudentMode(nextStudentMode);
-    if (shouldOpenOrder) setStudentDashboardLink(returnOrderLink);
+    if (shouldOpenOrder) setStudentDashboardLink(returnOrderLink || returnDashboardLink);
     setAdminTab(nextSection);
     persistAdminTab(nextSection);
     setCurrentView(nextView);
@@ -793,6 +827,11 @@ function AppContent() {
     if (!isDashboardRoute) return;
 
     const orderLink = parseOrderDashboardLink(window.location.href);
+    if (!hasUser && getChapaReturnTo()) {
+      setCurrentView('login');
+      redirectToLoginPreservingChapaReturn();
+      return;
+    }
     if (!hasUser && orderLink?.hasOrderParameter) {
       const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       setCurrentView('login');
@@ -851,7 +890,11 @@ function AppContent() {
       window.history.replaceState(window.history.state, '', url);
     }
     if (studentDashboardLink.tab === tab) {
-      setStudentDashboardLink((link) => ({ ...link, section: nextSection, mode }));
+      setStudentDashboardLink((link) => (
+        link.section === nextSection && link.mode === mode && link.itemId === null
+          ? link
+          : { ...link, section: nextSection, mode, itemId: null }
+      ));
       setStudentTab(tab);
       return;
     }
@@ -1211,7 +1254,7 @@ function AppContent() {
               ? 'app-main-content w-full min-w-0 flex-1'
               : isHomeView
                 ? 'app-main-content w-full min-w-0 flex-1 px-0'
-                : ['about', 'services', 'contact'].includes(currentView)
+                : ['about', 'services', 'safety', 'contact'].includes(currentView)
                   ? 'app-main-content w-full min-w-0 flex-1 px-0'
                   : `app-main-content ${isDashboardView ? `w-full flex-1 ${currentView === 'admin-dashboard' ? 'lg:!min-h-0 lg:h-full !pb-0' : currentView === 'student-dashboard' ? '!min-h-0 h-full !pb-0' : 'min-h-0'}` : 'mx-auto max-w-7xl'} flex-grow ${currentView === 'student-dashboard' || currentView === 'admin-dashboard' ? 'px-0' : isDashboardView ? 'px-3 sm:px-4 lg:px-6' : 'px-4 sm:px-6 lg:px-8'}`}>
             {currentView === 'login' && !user && (
@@ -1285,6 +1328,8 @@ function AppContent() {
             {currentView === 'about' && <AboutView onNavigate={handleNavigate} />}
 
             {currentView === 'services' && <ServicesView />}
+
+            {currentView === 'safety' && <SafetyView onNavigate={handleNavigate} />}
 
             {currentView === 'contact' && <ContactView user={user} />}
             {['terms', 'privacy', 'refund-dispute'].includes(currentView) && <PolicyView type={currentView} onNavigate={handleNavigate} />}

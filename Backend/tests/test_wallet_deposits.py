@@ -195,6 +195,22 @@ class WalletDepositTests(unittest.TestCase):
 
         self.assertEqual(return_url, "http://localhost:5173/")
 
+    def test_product_return_url_targets_buyer_orders_with_transaction_reference(self):
+        with patch.dict(os.environ, {
+            "FRONTEND_BASE_URL": "https://market.example.test/campus/",
+            "FRONTEND_URL": "",
+            "RENDER": "",
+            "RENDER_SERVICE_ID": "",
+            "ENVIRONMENT": "development",
+            "APP_ENV": "development",
+        }):
+            return_url = main_module._get_chapa_product_return_url("TX-ORDER-42")
+
+        self.assertEqual(
+            return_url,
+            "https://market.example.test/campus/dashboard?mode=buyer&tab=orders&tx_ref=TX-ORDER-42",
+        )
+
     def test_production_uses_public_base_url_instead_of_local_base_url(self):
         with patch.dict(os.environ, {
             "PUBLIC_BASE_URL": "https://api.example.test",

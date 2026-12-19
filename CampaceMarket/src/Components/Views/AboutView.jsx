@@ -24,7 +24,7 @@ const benefits = [
   { icon: Sparkles, title: 'Smart Recommendations', text: 'AI recommends relevant products based on your department and interests.', tone: 'border-indigo-200 bg-indigo-50/70', iconTone: 'bg-indigo-50 text-indigo-600' },
   { icon: BadgeDollarSign, title: 'Affordable', text: 'Student-friendly prices without the high markups of traditional retail.', tone: 'border-amber-200 bg-amber-50/70', iconTone: 'bg-amber-50 text-amber-600' },
   { icon: MapPin, title: 'Campus-Based', text: 'Designed specifically for convenient university communities and pickup points.', tone: 'border-rose-200 bg-rose-50/70', iconTone: 'bg-rose-50 text-rose-600' },
-  { icon: CreditCard, title: 'Secure Payments', text: 'Buyers pay from their wallet at handover; successful payment goes directly to the seller and completes the order.', tone: 'border-cyan-200 bg-cyan-50/70', iconTone: 'bg-cyan-50 text-cyan-600' },
+  { icon: CreditCard, title: 'Secure Payments', text: 'Chapa Hosted Checkout payments stay held until the buyer inspects the item and confirms campus handover, then the seller payout is triggered.', tone: 'border-cyan-200 bg-cyan-50/70', iconTone: 'bg-cyan-50 text-cyan-600' },
 ];
 
 const AboutView = ({ onNavigate }) => (

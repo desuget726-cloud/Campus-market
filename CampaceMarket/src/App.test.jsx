@@ -298,6 +298,26 @@ describe('admin dashboard default section', () => {
     expect(window.location.pathname + window.location.search).toBe(returnTo);
   });
 
+  it('preserves a Chapa return reference through guest login and opens My Orders', async () => {
+    window.history.replaceState({}, '', '/dashboard?mode=buyer&tab=orders&tx_ref=TX-RETURN-42');
+    vi.spyOn(window, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({}),
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText('Login Form')).toBeTruthy();
+    const returnTo = '/dashboard?mode=buyer&tab=orders&tx_ref=TX-RETURN-42';
+    expect(new URLSearchParams(window.location.search).get('returnTo')).toBe(returnTo);
+    fireEvent.click(screen.getByRole('button', { name: 'Complete Student Login' }));
+
+    expect(await screen.findByText('Student section: orders')).toBeTruthy();
+    expect(window.location.pathname + window.location.search).toBe(returnTo);
+  });
+
   it('does not restore a saved student dashboard view without a user session', async () => {
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
       currentView: 'student-dashboard',
@@ -356,6 +376,7 @@ describe('admin dashboard default section', () => {
         const requestUrl = typeof request === 'string' ? request : request.url;
         return requestUrl.includes('/api/auth/session');
       });
+
       const sessionOptions = sessionCall[1];
       expect(sessionOptions.credentials).toBe('include');
       expect(sessionOptions.headers.Authorization).toBe('Bearer student-token');
@@ -364,6 +385,16 @@ describe('admin dashboard default section', () => {
       render(<App />);
       expect(await screen.findByText('Student tab: seller')).toBeTruthy();
       expect(screen.getByText('Student section: warnings')).toBeTruthy();
+    });
+
+    it('keeps Chapa return parameters while opening My Orders', async () => {
+      const returnUrl = '/dashboard?mode=buyer&tab=orders&tx_ref=TX-RETURN-43';
+      window.history.replaceState({}, '', returnUrl);
+
+      render(<App />);
+
+      expect(await screen.findByText('Student section: orders')).toBeTruthy();
+      expect(window.location.pathname + window.location.search).toBe(returnUrl);
     });
 
     it('shows the marketplace at root rather than restoring the saved dashboard', async () => {

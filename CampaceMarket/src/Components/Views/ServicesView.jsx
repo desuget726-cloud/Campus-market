@@ -2,26 +2,34 @@ import './ServicesView.css';
 
 const coreServices = [
   {
-    icon: '💳',
-    eyebrow: 'Chapa powered',
-    title: 'Secure Online Payments',
-    text: 'Use Chapa to top up your wallet. At handover, wallet payment goes directly to the seller and creates a completed order.',
+    icon: '✓',
+    eyebrow: 'Student-only marketplace',
+    title: 'Verified Student Listings',
+    text: 'Student verification helps buyers connect with members of their campus community and shop listings with greater confidence.',
     tone: 'border-emerald-200 bg-emerald-50/70',
     iconTone: 'bg-emerald-500',
   },
   {
-    icon: '💬',
-    eyebrow: 'WebSocket connected',
-    title: 'Verified Chat Rooms',
-    text: 'Real-time peer-to-peer chat helps buyers and sellers negotiate securely inside the app without exposing their personal phone numbers.',
+    icon: '💳',
+    eyebrow: 'Chapa powered',
+    title: 'Chapa Escrow Protection',
+    text: 'Chapa Hosted Checkout payments are held while the buyer inspects the item. Funds are released to the seller after the buyer confirms handover.',
+    tone: 'border-emerald-200 bg-emerald-50/70',
+    iconTone: 'bg-emerald-500',
+  },
+  {
+    icon: '📍',
+    eyebrow: 'Meet on campus',
+    title: 'Safe Campus Handover',
+    text: 'Coordinate in-person exchanges at familiar, public campus locations and check the item before confirming delivery.',
     tone: 'border-sky-200 bg-sky-50/70',
     iconTone: 'bg-sky-500',
   },
   {
-    icon: '📈',
-    eyebrow: 'AI assisted',
-    title: 'AI-Assisted  Suggestions',
-    text: 'TF-IDF and Cosine Similarity help suggest prices and categorize listings.',
+    icon: '↗',
+    eyebrow: 'After handover',
+    title: 'Seller Payouts',
+    text: 'Once the buyer confirms the inspected item has been handed over, the held payment is released to the seller.',
     tone: 'border-indigo-200 bg-indigo-50/70',
     iconTone: 'bg-indigo-500',
   },
@@ -33,9 +41,9 @@ const features = [
   ['🛡', 'Student Verification', 'Academic ID verification keeps the campus directory safe.'],
   ['💬', 'Real-time WebSocket Chat', 'Instant messaging with online and offline status indicators.'],
   ['🤖', 'Smart AI Recommendations', "A tailored item feed based on the student's department."],
-  ['📦', 'Order and Dispute History', 'Completed wallet payments and post-payment dispute tracking.'],
+  ['📦', 'Order and Dispute History', 'Track Chapa payment confirmation, campus handover, seller payout, and disputes.'],
   ['🔔', 'In-App Notifications and Alerts', 'In-app alerts for orders, messages, and wallet loads.'],
-  ['💳', 'Secure Wallet Integration', 'Top up with Chapa, then pay sellers directly from your wallet at handover.'],
+  ['💳', 'Secure Wallet Integration', 'Top up your wallet with Chapa or use Hosted Checkout for a listing; Chapa payment funds remain held until handover confirmation.'],
 ];
 
 const ServicesView = () => (
@@ -58,7 +66,7 @@ const ServicesView = () => (
         </div>
         <span className="text-sm font-semibold text-slate-400">Built for campus life</span>
       </div>
-      <div className="grid items-stretch gap-5 lg:grid-cols-3">
+      <div className="grid items-stretch gap-5 md:grid-cols-2 xl:grid-cols-4">
         {coreServices.map((service) => (
           <article key={service.title} className={`group flex h-full flex-col rounded-[28px] border p-7 shadow-sm transition duration-300 hover:-translate-y-1 hover:shadow-lg ${service.tone}`}>
             <div className={`flex h-14 w-14 items-center justify-center rounded-2xl text-2xl text-white shadow-sm transition duration-300 group-hover:scale-105 ${service.iconTone}`} aria-hidden="true">

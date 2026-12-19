@@ -237,7 +237,7 @@ function SellerOrderDetails({
               paymentSettled ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'
             }`}>
               {paymentSettled
-                ? 'Payment received. The order is settled and ready for handover.'
+                ? 'Payment confirmed. Funds are held securely until the buyer confirms campus handover.'
                 : 'Do not hand over the item until payment is confirmed.'}
             </div>
             <dl className="mt-4 space-y-3 text-sm">

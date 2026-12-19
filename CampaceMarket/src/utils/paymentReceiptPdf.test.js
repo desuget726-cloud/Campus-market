@@ -19,7 +19,7 @@ test('builds a one-page branded receipt with item, fee, and settlement totals', 
     fees: 1050,
     platform_commission_percent: 3.5,
     total_paid: 30000,
-    payment_method: 'Chapa Split Payment',
+    payment_method: 'Chapa Hosted Checkout',
     transaction_reference: 'CHAPA-REF-61',
     payment_status: 'Successful',
   });
@@ -28,7 +28,7 @@ test('builds a one-page branded receipt with item, fee, and settlement totals', 
   assert.equal(pdf.getNumberOfPages(), 1);
   assert.match(output, /UniXchange/u);
   assert.match(output, /Official Transaction Receipt/u);
-  assert.match(output, /Chapa Split Payment/u);
+  assert.match(output, /Chapa Hosted Checkout/u);
   assert.match(output, /30,000\.00 ETB/u);
   assert.match(output, /1,050\.00 ETB/u);
   assert.match(output, /28,950\.00 ETB/u);

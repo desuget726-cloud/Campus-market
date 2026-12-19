@@ -346,6 +346,45 @@ def _get_chapa_return_url() -> str:
     ))
 
 
+def _get_chapa_product_return_url(tx_ref: Optional[str] = None) -> str:
+    frontend_url = (
+        os.getenv("FRONTEND_BASE_URL", "").strip()
+        or os.getenv("FRONTEND_URL", "").strip()
+        or "http://localhost:5173"
+    )
+    try:
+        parsed = urlsplit(frontend_url)
+        hostname = parsed.hostname or ""
+    except ValueError:
+        parsed = None
+        hostname = ""
+    if (
+        parsed is None
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or (_is_production_environment() and not _public_url_is_valid(frontend_url))
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Payment setup issue: FRONTEND_BASE_URL must be a valid browser URL.",
+        )
+    query = {"mode": "buyer", "tab": "orders"}
+    if tx_ref:
+        query["tx_ref"] = tx_ref
+    return urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        f"{parsed.path.rstrip('/')}/dashboard",
+        urlencode(query),
+        "",
+    ))
+
+
 def _is_production_environment() -> bool:
     return (
         os.getenv("RENDER", "").strip().lower() == "true"
@@ -1133,13 +1172,13 @@ def _settle_verified_chapa_product_order(
 
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             transaction.status = "Successful"
-            transaction.description = f"Chapa split payment for order #{order.id}"
-            order.status = "Completed"
+            transaction.description = f"Chapa hosted checkout payment for order #{order.id}"
+            order.status = "Processing"
             order.payment_status = "Successful"
             order.paid_at = now
-            order.completed_at = now
+            order.completed_at = None
             order.expired_at = None
-            order.is_funds_released = True
+            order.is_funds_released = False
             cart_item = (
                 db.query(CartItem)
                 .filter(
@@ -1192,8 +1231,8 @@ def _settle_verified_chapa_product_order(
                 _add_student_notification(
                     db,
                     buyer,
-                    "Payment completed",
-                    f"Your Chapa payment for '{order.title}' is complete.",
+                    "Payment confirmed",
+                    f"Payment confirmed for order #{order.id}, '{order.title}'. Funds are held securely until you confirm campus handover.",
                     "payment",
                     order_target,
                     reference_id=str(order.id),
@@ -1204,8 +1243,8 @@ def _settle_verified_chapa_product_order(
                 _add_student_notification(
                     db,
                     seller,
-                    "Payment received",
-                    f"Chapa confirmed payment for '{order.title}'. You can arrange handover.",
+                    "New paid order",
+                    f"Order #{order.id}: {order.buyer_name or 'A buyer'} ({order.student_id}) paid {amount:.2f} ETB for '{order.title}' (quantity {int(order.quantity or 1)}). Prepare for campus handover; funds remain held until receipt is confirmed.",
                     "payment",
                     order_target,
                     reference_id=str(order.id),
@@ -1216,7 +1255,6 @@ def _settle_verified_chapa_product_order(
                 "transaction_id": transaction.tx_id,
                 "student_id": transaction.student_id,
                 "order_id": order.id,
-                "seller_id": order.seller_id,
                 "amount": amount,
                 "commission": commission,
                 "already_settled": False,
@@ -1234,6 +1272,139 @@ def _settle_verified_chapa_product_order(
 
 
 PENDING_PRODUCT_PAYMENT_TIMEOUT = timedelta(minutes=60)
+
+
+def _apply_chapa_order_payout_status(
+    db: Session,
+    payout_id: int,
+    status_value: str,
+    *,
+    provider_reference: Optional[str] = None,
+    failure_reason: Optional[str] = None,
+) -> str:
+    normalized_status = (
+        "failed" if status_value in {"failed", "cancelled", "canceled"}
+        else status_value
+    )
+    if normalized_status not in {"pending", "processing", "completed", "failed"}:
+        raise ValueError(f"Unsupported order payout status: {status_value}")
+
+    db.rollback()
+    with db.begin():
+        payout = db.query(PayoutTransaction).filter(
+            PayoutTransaction.id == payout_id,
+        ).with_for_update().first()
+        if not payout:
+            raise HTTPException(status_code=404, detail="Seller payout was not found.")
+        previous_status = str(payout.status or "pending").lower()
+        if previous_status in {"completed", "failed", "cancelled", "canceled"}:
+            return previous_status
+        prefix = "ORDER-PAYOUT-"
+        if not payout.internal_reference.startswith(prefix):
+            raise ValueError("Payout is not a Chapa marketplace order payout.")
+        try:
+            order_id = int(payout.internal_reference[len(prefix):])
+        except ValueError as error:
+            raise ValueError("Order payout reference is invalid.") from error
+        order = db.query(Order).filter(
+            Order.id == order_id,
+        ).with_for_update().first()
+        transaction = db.query(Transaction).filter(
+            Transaction.tx_id == payout.internal_reference,
+        ).with_for_update().first()
+        payout.status = normalized_status
+        if provider_reference:
+            payout.provider_reference = provider_reference
+        payout.failure_reason = (
+            failure_reason if normalized_status == "failed"
+            else "Transfer reference unavailable; provider status will be checked before retry."
+            if normalized_status in {"pending", "processing"} and not payout.provider_reference
+            else None
+        )
+        if transaction:
+            transaction.status = (
+                "Successful" if normalized_status == "completed"
+                else "Failed" if normalized_status == "failed"
+                else "Processing"
+            )
+        if order:
+            order.is_funds_released = normalized_status == "completed"
+    return normalized_status
+
+
+def _submit_chapa_order_payout(db: Session, payout_id: int) -> Dict[str, Any]:
+    payout = db.query(PayoutTransaction).filter(PayoutTransaction.id == payout_id).first()
+    if not payout:
+        raise HTTPException(status_code=404, detail="Seller payout was not found.")
+    if payout.status in {"completed", "failed", "cancelled", "canceled"}:
+        return {"status": payout.status, "provider_reference": payout.provider_reference}
+
+    account = db.query(SellerPaymentAccount).filter(
+        SellerPaymentAccount.id == payout.payout_account_id,
+        SellerPaymentAccount.student_id == payout.student_id,
+    ).first()
+    provider = db.query(PayoutProvider).filter(
+        PayoutProvider.id == payout.provider_id,
+        PayoutProvider.is_active.is_(True),
+    ).first()
+    adapter = get_payout_adapter(provider.code) if provider else None
+    if not account or not provider or adapter is None:
+        raise HTTPException(status_code=503, detail="The seller payout account or Chapa transfer service is unavailable.")
+
+    try:
+        if payout.provider_reference or payout.failure_reason:
+            result = adapter.get_transfer_status(payout.provider_reference or payout.internal_reference)
+        else:
+            payout.failure_reason = "Transfer submission started; checking provider status before any retry."
+            db.commit()
+            result = adapter.create_transfer(
+                account_name=account.account_name,
+                account_number=_decrypt_payout_account_number(account),
+                provider_code=provider.code,
+                amount=f"{Decimal(str(payout.amount)):.2f}",
+                currency=payout.currency or "ETB",
+                reference=payout.internal_reference,
+            )
+            if result.provider_reference:
+                payout.provider_reference = result.provider_reference
+                db.commit()
+            if result.status in {"completed", "processing", "pending"}:
+                result = adapter.get_transfer_status(
+                    result.provider_reference or payout.internal_reference,
+                )
+    except PayoutProviderError as error:
+        status_value = _apply_chapa_order_payout_status(
+            db,
+            payout_id,
+            "pending" if error.retryable else "failed",
+            provider_reference=error.provider_reference,
+            failure_reason=str(error),
+        )
+        return {
+            "status": status_value,
+            "provider_reference": payout.provider_reference,
+            "message": str(error),
+        }
+
+    normalized_status = (
+        "completed" if result.status == "completed"
+        else "failed" if result.status in {"failed", "cancelled", "canceled"}
+        else "processing" if result.status == "processing"
+        else "pending"
+    )
+    normalized_status = _apply_chapa_order_payout_status(
+        db,
+        payout_id,
+        normalized_status,
+        provider_reference=result.provider_reference,
+        failure_reason=getattr(result, "message", None),
+    )
+    payout = db.query(PayoutTransaction).filter(PayoutTransaction.id == payout_id).first()
+    return {
+        "status": normalized_status,
+        "provider_reference": result.provider_reference or payout.provider_reference,
+        "message": getattr(result, "message", None),
+    }
 
 
 def _release_pending_chapa_product_order(
@@ -1684,6 +1855,32 @@ async def _reconcile_pending_payouts(
                 continue
 
             summary["checked"] += 1
+            if payout.internal_reference.startswith("ORDER-PAYOUT-"):
+                try:
+                    if force_fail:
+                        order_payout_status = _apply_chapa_order_payout_status(
+                            db,
+                            payout.id,
+                            "failed",
+                            failure_reason="Manually force-failed by an administrator",
+                        )
+                    else:
+                        order_payout_status = _submit_chapa_order_payout(db, payout.id)["status"]
+                    if order_payout_status == "completed":
+                        summary["completed"] += 1
+                    elif order_payout_status == "failed":
+                        summary["failed"] += 1
+                    else:
+                        summary["skipped"] += 1
+                except (HTTPException, SQLAlchemyError, ValueError):
+                    summary["errors"] += 1
+                    logger.exception(
+                        "Unable to reconcile marketplace order payout id=%s reference=%s.",
+                        payout.id,
+                        payout.internal_reference,
+                    )
+                continue
+
             payout_status = str(payout.status or "pending").strip().lower()
             is_stale = payout.created_at < cutoff
             is_processing_stale = payout_status == "processing" and payout.created_at < processing_cutoff
@@ -3143,7 +3340,7 @@ class ProductCheckoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     quantity: int = Field(ge=1, strict=True)
-    payment_method: Literal["telebirr", "cbe_birr", "cbe_bank"] = "telebirr"
+    payment_method: Optional[Literal["telebirr", "cbe_birr", "cbe_bank"]] = None
 
 
 class WalletPinSetRequest(BaseModel):
@@ -15397,11 +15594,19 @@ def _serialize_order(db: Session, order: Order) -> dict:
     order_platform_fee = Decimal(str(getattr(order, "platform_fee", 0) or 0)).quantize(Decimal("0.01"))
     total_paid = item_total + order_platform_fee
     platform_commission, commission_percent, commission_type = _order_commission_details(order, item_total)
-    released_payout = db.query(Transaction).filter(
-        Transaction.tx_id == f"RELEASE-{order.id}",
-        Transaction.type == "Escrow Release",
-        Transaction.status == "Successful",
+    released_payout = db.query(PayoutTransaction).filter(
+        PayoutTransaction.internal_reference == f"ORDER-PAYOUT-{order.id}",
     ).first()
+    payment_reference = db.query(PaymentIdempotency.transaction_id).filter(
+        PaymentIdempotency.order_id == order.id,
+        PaymentIdempotency.buyer_id == order.student_id,
+    ).order_by(PaymentIdempotency.created_at.desc()).scalar()
+    if not payment_reference:
+        payment_reference = db.query(Transaction.tx_id).filter(
+            Transaction.student_id == order.student_id,
+            Transaction.type == "Product Purchase",
+            Transaction.description == f"Pending Chapa split payment for order #{order.id}",
+        ).scalar()
     refund_transaction = db.query(Transaction).filter(
         Transaction.tx_id == order.refund_reference,
     ).first() if order.refund_reference else None
@@ -15431,6 +15636,7 @@ def _serialize_order(db: Session, order: Order) -> dict:
         "status": status,
         "fulfillment_status": status,
         "payment_status": _normalize_payment_status(getattr(order, "payment_status", None) or "Successful"),
+        "payment_reference": payment_reference,
         "item_total": _parse_price_to_etb(order.price) * int(getattr(order, "quantity", 1) or 1),
         "subtotal": _parse_price_to_etb(order.price) * int(getattr(order, "quantity", 1) or 1),
         "fees": float(platform_commission),
@@ -15448,7 +15654,12 @@ def _serialize_order(db: Session, order: Order) -> dict:
         "payout_id": order.id,
         "net_amount": float(released_payout.amount) if released_payout else None,
         "hidden_by_buyer": bool(getattr(order, "hidden_by_buyer", False)),
-        "payout_status": "Paid" if _normalize_payment_status(order.payment_status) == "Successful" else "Payment unavailable",
+        "payout_status": (
+            "Paid" if order.is_funds_released
+            else str(released_payout.status).title() if released_payout
+            else "Held in escrow" if _normalize_payment_status(order.payment_status) == "Successful"
+            else "Payment unavailable"
+        ),
         "reviewed": bool(getattr(order, "reviewed", False)),
         "created_at": _as_utc_datetime(order.created_at),
         "dispute": _serialize_dispute(dispute) if dispute else None,
@@ -16757,9 +16968,8 @@ async def initialize_product_chapa_checkout(
 
     try:
         callback_url = _get_public_payment_url("CHAPA_CALLBACK_URL")
-        return_url = _get_chapa_return_url()
-        if not _is_production_environment():
-            return_url = f"{return_url.rstrip('/')}/dashboard"
+        _get_chapa_return_url()
+        _get_chapa_product_return_url()
     except HTTPException as error:
         raise HTTPException(
             status_code=503,
@@ -16826,7 +17036,6 @@ async def initialize_product_chapa_checkout(
                 if (
                     not seller_account
                     or str(seller_account.account_status or "").strip().casefold() != "active"
-                    or not str(seller_account.chapa_sub_account_id or "").strip()
                 ):
                     raise HTTPException(
                         status_code=409,
@@ -16857,7 +17066,6 @@ async def initialize_product_chapa_checkout(
             if (
                 not seller_account
                 or str(seller_account.account_status or "").strip().casefold() != "active"
-                or not str(seller_account.chapa_sub_account_id or "").strip()
             ):
                 raise HTTPException(
                     status_code=409,
@@ -16983,22 +17191,6 @@ async def initialize_product_chapa_checkout(
 
     amount = Decimal(str(transaction.amount)).quantize(Decimal("0.01"))
     commission = Decimal(str(order.seller_commission or 0)).quantize(Decimal("0.01"))
-    commission_rate = Decimal(str(order.commission_rate or 0))
-    raw_percentage_commission = (amount * commission_rate / Decimal("100")).quantize(Decimal("0.01"))
-    if (
-        str(order.commission_type or "").strip().lower() == "percentage"
-        and commission == raw_percentage_commission
-        and commission_rate > 0
-    ):
-        split_type = "percentage"
-        split_value = commission_rate.quantize(Decimal("0.0001"))
-    elif commission > 0:
-        split_type = "flat"
-        split_value = commission
-    else:
-        split_type = None
-        split_value = None
-
     name_parts = (buyer.name or "Student").strip().split(maxsplit=1)
     marketplace_name = str(
         _get_setting_value(
@@ -17017,22 +17209,8 @@ async def initialize_product_chapa_checkout(
         "last_name": name_parts[1] if len(name_parts) > 1 else name_parts[0],
         "tx_ref": transaction.tx_id,
         "callback_url": callback_url,
-        "return_url": return_url,
+        "return_url": _get_chapa_product_return_url(transaction.tx_id),
         "customization": {"title": marketplace_name},
-        "payment_options": {
-            "telebirr": "telebirr",
-            "cbe_birr": "cbebirr",
-            "cbe_bank": "cbe",
-        }[payload.payment_method],
-        "meta": {"payment_method": payload.payment_method},
-        "subaccounts": {
-            "id": seller_account.chapa_sub_account_id,
-            **(
-                {"split_type": split_type, "split_value": str(split_value)}
-                if split_value is not None and split_value > 0
-                else {}
-            ),
-        },
     }
 
     def fail_product_checkout(*, release_inventory: bool) -> None:
@@ -17437,6 +17615,122 @@ def verify_student_order_payment(
     return verify_payment_with_chapa(transaction.tx_id, authorization, db)
 
 
+@app.post("/api/student/orders/{order_id}/confirm-receipt")
+def confirm_student_order_receipt(
+    order_id: int,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    buyer = _student_from_authorization(authorization, db)
+    db.rollback()
+    payout_id = None
+    with db.begin():
+        order = db.query(Order).filter(
+            Order.id == order_id,
+        ).with_for_update().first()
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found.")
+        if order.student_id.strip().lower() != buyer.student_id.strip().lower():
+            raise HTTPException(status_code=403, detail="Only the buyer can confirm receipt.")
+        if _normalize_payment_status(order.payment_status) != "Successful":
+            raise HTTPException(status_code=409, detail="Receipt can only be confirmed for a successfully paid order.")
+
+        payment_record = db.query(PaymentIdempotency).filter(
+            PaymentIdempotency.order_id == order.id,
+            PaymentIdempotency.buyer_id == buyer.student_id,
+        ).first()
+        payment_transaction = db.query(Transaction).filter(
+            Transaction.tx_id == payment_record.transaction_id if payment_record else None,
+            Transaction.student_id == buyer.student_id,
+            Transaction.type == "Product Purchase",
+            Transaction.wallet_id.is_(None),
+            Transaction.status == "Successful",
+        ).first()
+        if not payment_record or not payment_transaction:
+            raise HTTPException(status_code=409, detail="This order does not have a verified Chapa payment.")
+
+        active_dispute = db.query(Dispute.id).filter(
+            Dispute.order_id == order.id,
+            func.upper(func.trim(Dispute.status)).in_(ACTIVE_DISPUTE_STATUSES),
+        ).first()
+        if active_dispute:
+            raise HTTPException(status_code=409, detail="Receipt cannot be confirmed while an order dispute is open.")
+        if _normalize_order_status(order.status) not in {"Processing", "Completed"}:
+            raise HTTPException(status_code=409, detail="This order is not awaiting campus handover confirmation.")
+
+        payout_reference = f"ORDER-PAYOUT-{order.id}"
+        payout = db.query(PayoutTransaction).filter(
+            PayoutTransaction.internal_reference == payout_reference,
+        ).first()
+        if _normalize_order_status(order.status) != "Completed":
+            order.status = "Completed"
+            order.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        if payout:
+            payout_id = payout.id
+        else:
+            account = db.query(SellerPaymentAccount).filter(
+                SellerPaymentAccount.student_id == order.seller_id,
+                func.lower(func.trim(SellerPaymentAccount.account_status)) == "active",
+            ).first()
+            provider = db.query(PayoutProvider).filter(
+                PayoutProvider.id == account.provider_id if account else None,
+                PayoutProvider.is_active.is_(True),
+            ).first()
+            adapter = get_payout_adapter(provider.code) if provider else None
+            if not account or not provider or adapter is None:
+                raise HTTPException(status_code=409, detail="The seller's active Chapa payout account is unavailable.")
+
+            amount = (
+                Decimal(str(payment_transaction.amount))
+                - Decimal(str(order.seller_commission or 0))
+            ).quantize(Decimal("0.01"))
+            if amount < 0:
+                raise HTTPException(status_code=409, detail="The order's seller payout amount is invalid.")
+            if amount == 0:
+                order.is_funds_released = True
+            else:
+                try:
+                    test_mode = get_chapa_mode() == "test"
+                except PayoutProviderError as error:
+                    raise HTTPException(status_code=503, detail="Chapa payout configuration is unavailable.") from error
+                payout = PayoutTransaction(
+                    student_id=order.seller_id,
+                    wallet_id=None,
+                    payout_account_id=account.id,
+                    provider_id=provider.id,
+                    amount=amount,
+                    currency="ETB",
+                    status="pending",
+                    internal_reference=payout_reference,
+                    idempotency_key=f"order-payout:{order.id}",
+                    is_test_mode=test_mode,
+                )
+                db.add(payout)
+                db.flush()
+                db.add(Transaction(
+                    student_id=order.seller_id,
+                    wallet_id=None,
+                    tx_id=payout_reference,
+                    type="Seller Payout",
+                    amount=-amount,
+                    description=f"Seller payout for order #{order.id}",
+                    status="Pending",
+                ))
+                payout_id = payout.id
+
+    payout_result = (
+        _submit_chapa_order_payout(db, payout_id)
+        if payout_id is not None
+        else {"status": "completed", "message": "No seller payout was due for this order."}
+    )
+    order = db.query(Order).filter(Order.id == order_id).first()
+    return {
+        "success": True,
+        "order": _serialize_order(db, order),
+        "payout": payout_result,
+    }
+
+
 @app.post("/api/student/orders/{order_id}/cancel")
 def cancel_student_pending_order(
     order_id: int,
@@ -17712,8 +18006,19 @@ def get_student_order_receipt(
         _normalize_payment_type(payment_transaction.type) == "Product Purchase"
         and payment_transaction.wallet_id is None
     )
+    released_payout = db.query(PayoutTransaction).filter(
+        PayoutTransaction.internal_reference == f"ORDER-PAYOUT-{order.id}",
+    ).first()
     payment_message = (
-        "The buyer paid through Chapa Split Payment."
+        (
+            "Campus handover is confirmed and the seller payout has been released."
+            if _normalize_order_status(order.status) == "Completed" and order.is_funds_released
+            else "Campus handover is confirmed, but the seller payout failed and needs support follow-up."
+            if _normalize_order_status(order.status) == "Completed" and released_payout and released_payout.status == "failed"
+            else "Campus handover is confirmed. The seller payout is being processed."
+            if _normalize_order_status(order.status) == "Completed"
+            else "Payment was confirmed through Chapa Hosted Checkout; funds are held until campus handover is confirmed."
+        )
         if is_chapa_payment else
         "Payment was transferred to the seller at handover."
         if is_direct_payment else
@@ -17737,7 +18042,7 @@ def get_student_order_receipt(
         "platform_commission_percent": float(commission_percent),
         "platform_commission_label": _order_commission_label(commission_percent, commission_type),
         "total_paid": float(payment_transaction.amount),
-        "payment_method": "Chapa Split Payment" if is_chapa_payment else _normalize_payment_type(payment_transaction.type),
+        "payment_method": "Chapa Hosted Checkout" if is_chapa_payment else _normalize_payment_type(payment_transaction.type),
         "transaction_reference": payment_transaction.tx_id,
         "buyer_name": buyer_name,
         "buyer_email": (buyer.email or "") if is_buyer else "",
@@ -18355,7 +18660,11 @@ async def chapa_payment_return(request: Request, db: Session = Depends(get_db)):
         if transaction and _normalize_payment_type(transaction.type) == "Product Purchase"
         else f"{FRONTEND_BASE_URL}/"
     )
-    if request.url.query:
+    if transaction and _normalize_payment_type(transaction.type) == "Product Purchase":
+        return_params = dict(request.query_params)
+        return_params.update({"mode": "buyer", "tab": "orders", "tx_ref": transaction.tx_id})
+        target_url = f"{FRONTEND_BASE_URL}/dashboard?{urlencode(return_params)}"
+    elif request.url.query:
         target_url = f"{target_url}?{request.url.query}"
     return RedirectResponse(url=target_url, status_code=303)
 
@@ -20972,6 +21281,7 @@ async def withdraw_student_wallet(
     duplicate_cutoff = datetime.now() - timedelta(seconds=duplicate_window_seconds)
     duplicate_payout = db.query(PayoutTransaction).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         PayoutTransaction.status.in_(("pending_approval", "pending", "processing")),
         PayoutTransaction.amount == amount,
         PayoutTransaction.created_at >= duplicate_cutoff,
@@ -20999,6 +21309,7 @@ async def withdraw_student_wallet(
 
     active_payout = db.query(PayoutTransaction).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         PayoutTransaction.status.in_(("pending_approval", "pending", "processing")),
     ).order_by(PayoutTransaction.created_at.desc()).with_for_update().first()
     if active_payout:
@@ -21039,6 +21350,7 @@ async def withdraw_student_wallet(
     daily_limit = _payout_config_decimal("PAYOUT_DAILY_LIMIT_ETB", "10000.00")
     daily_total = Decimal(str(db.query(func.coalesce(func.sum(PayoutTransaction.amount), 0)).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         PayoutTransaction.created_at >= day_start,
     ).scalar() or 0)).quantize(Decimal("0.01"))
     if daily_total + amount > daily_limit:
@@ -21050,6 +21362,7 @@ async def withdraw_student_wallet(
         hourly_limit = 3
     hourly_request_count = db.query(func.count(PayoutTransaction.id)).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         PayoutTransaction.created_at >= hour_start,
     ).scalar() or 0
     if hourly_request_count >= hourly_limit:
@@ -21146,6 +21459,7 @@ def get_student_wallet_withdrawals(
     student = _student_from_authorization(authorization, db)
     payouts = db.query(PayoutTransaction).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
     ).order_by(PayoutTransaction.created_at.desc()).all()
     return {
         "success": True,
@@ -21175,6 +21489,7 @@ async def refresh_student_wallet_withdrawals(
         Transaction, Transaction.tx_id == PayoutTransaction.internal_reference,
     ).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         PayoutTransaction.status.in_(["pending", "processing"]),
         func.lower(Transaction.type).in_(("withdrawal", "wallet withdrawal", "payout", "seller payout")),
     ).all()]
@@ -21185,6 +21500,7 @@ async def refresh_student_wallet_withdrawals(
         Transaction, Transaction.tx_id == PayoutTransaction.internal_reference,
     ).filter(
         PayoutTransaction.student_id == student.student_id,
+        PayoutTransaction.wallet_id.isnot(None),
         func.lower(Transaction.type).in_(("withdrawal", "wallet withdrawal", "payout", "seller payout")),
     ).order_by(PayoutTransaction.created_at.desc()).all()
     return {
@@ -21252,6 +21568,15 @@ async def handle_payout_provider_webhook(
     failure_reason = str(payload.get("message") or data.get("message") or "Provider reported payout failure.")
 
     try:
+        if payout.internal_reference.startswith("ORDER-PAYOUT-"):
+            resolved_status = _apply_chapa_order_payout_status(
+                db,
+                payout.id,
+                next_status,
+                provider_reference=provider_reference or reference,
+                failure_reason=failure_reason,
+            )
+            return {"success": True, "status": resolved_status, "reference": payout.internal_reference}
         resolved_status = _resolve_pending_payout(
             db,
             payout.id,
@@ -21460,6 +21785,7 @@ def reconcile_student_wallets(db: Session = Depends(get_db)):
                 ).quantize(Decimal("0.01"))
                 held_balance = Decimal(str(db.query(func.coalesce(func.sum(PayoutTransaction.amount), 0)).filter(
                     PayoutTransaction.student_id == student.student_id,
+                    PayoutTransaction.wallet_id.isnot(None),
                     PayoutTransaction.status.in_(("pending_approval", "pending", "processing")),
                 ).scalar() or 0)).quantize(Decimal("0.01"))
 
