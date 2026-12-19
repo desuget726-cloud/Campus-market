@@ -4824,7 +4824,11 @@ def _seed_default_system_settings(db: Session) -> None:
 
 
 def ensure_database_compatibility(db: Session) -> None:
-    """Add backward-compatible columns when the local MySQL schema is older than the app model."""
+    """Apply legacy MySQL compatibility migrations not represented in current models."""
+    if engine.dialect.name == "postgresql":
+        Base.metadata.create_all(bind=engine)
+        return
+
     try:
         payout_provider_table = db.execute(text("SHOW TABLES LIKE 'payout_providers'"))
         if payout_provider_table.fetchone() is not None:
@@ -9782,8 +9786,8 @@ def enforce_audit_log_append_only(session, flush_context, instances):
             if audit_log.metadata_json is None:
                 audit_log.metadata_json = _audit_metadata(audit_log.description)
 
-        setting_row = session.connection().execute(
-            text("SELECT value FROM system_settings WHERE `key` = 'security'")
+        setting_row = session.query(SystemSetting.value).filter(
+            SystemSetting.key == "security"
         ).scalar()
         security_settings = _parse_setting_value(setting_row)
         audit_logging_enabled = _setting_bool(
@@ -11409,7 +11413,9 @@ def get_categories(
         _public_marketplace_product_query(db),
         current_user,
     )
-    categories = db.query(Category).filter(Category.is_active.is_(True)).all()
+    categories = db.query(Category).filter(
+        or_(Category.is_active.is_(True), Category.is_active.is_(None))
+    ).all()
     result = []
     for cat in categories:
         category_ads_count = (
@@ -14757,7 +14763,7 @@ def get_student_conversations(student_id: str, db: Session = Depends(get_db)):
                     OR (sender_id = s.student_id AND receiver_id = :student_id)
                  ORDER BY created_at DESC LIMIT 1) as last_timestamp,
                 (SELECT COUNT(*) FROM messages 
-                 WHERE sender_id = s.student_id AND receiver_id = :student_id AND is_read = 0) as unread_count
+                 WHERE sender_id = s.student_id AND receiver_id = :student_id AND is_read = FALSE) as unread_count
             FROM messages m
             JOIN students s ON (
                 (m.sender_id = :student_id AND m.receiver_id = s.student_id)

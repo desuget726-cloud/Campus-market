@@ -11,6 +11,7 @@ pyotp
 qrcode[pil]
 pydantic
 pymysql
+psycopg2-binary
 python-dotenv
 python-multipart
 Pillow

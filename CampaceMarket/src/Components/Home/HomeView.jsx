@@ -203,7 +203,11 @@ function HomeView({ onAction, user, initialProductId, globalSearchRequest, pendi
         : undefined;
       const response = await fetchWithRetries(apiUrl('/api/categories'), signal, init);
       const data = await response.json();
-      const normalizedCategories = (Array.isArray(data) ? data : []).map((category) => ({
+      const categoryData = Array.isArray(data) ? data : data?.categories;
+      if (!Array.isArray(categoryData)) {
+        throw new Error('Categories response must be an array.');
+      }
+      const normalizedCategories = categoryData.map((category) => ({
         ...category,
         items: Array.isArray(category.sub_categories)
           ? category.sub_categories.map((subCategory) => ({

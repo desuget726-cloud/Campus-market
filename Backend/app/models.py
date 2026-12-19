@@ -152,7 +152,7 @@ class SellerPaymentAccount(Base):
     account_name = Column(String(150), nullable=False)
     payout_account_name = Column(String(150), nullable=True)
     profile_name = Column(String(150), nullable=True)
-    name_mismatch_acknowledged = Column(Boolean, default=False, server_default=text("0"), nullable=False)
+    name_mismatch_acknowledged = Column(Boolean, default=False, server_default=text("FALSE"), nullable=False)
     name_verification_at = Column(DateTime, nullable=True)
     account_status = Column(String(30), default="Pending", nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -232,7 +232,7 @@ class Category(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), unique=True, nullable=False)
     icon = Column(String(50), nullable=True)
-    is_active = Column(Boolean, default=True, nullable=False)
+    is_active = Column(Boolean, default=True, server_default=text("TRUE"), nullable=False)
     ads_count = Column(String(50), default="0 ads")
     subcategories = relationship("SubCategory", back_populates="category", cascade="all, delete-orphan")
 
@@ -730,8 +730,8 @@ class SupportTicketMessage(Base):
     body = Column(Text, nullable=False)
     attachment_url = Column(String(500), nullable=True)
     is_internal = Column(Boolean, nullable=False, default=False)
-    is_edited = Column(Boolean, nullable=False, default=False, server_default=text("0"))
-    is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    is_edited = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
+    is_deleted = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, nullable=True)
 
@@ -826,8 +826,8 @@ class BroadcastCampaign(Base):
     delivery_channels = Column(JSON, nullable=False, default=list)
     recipient_count = Column(Integer, nullable=False, default=0)
     admin_id = Column(Integer, ForeignKey("admins.id", ondelete="SET NULL"), nullable=True, index=True)
-    is_active = Column(Boolean, nullable=False, default=True, server_default="1")
-    banner_pinned = Column(Boolean, nullable=False, default=False, server_default="0")
+    is_active = Column(Boolean, nullable=False, default=True, server_default=text("TRUE"))
+    banner_pinned = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
     sent_at = Column(DateTime, nullable=False, server_default=func.now(), index=True)
 
 
@@ -844,7 +844,7 @@ class Message(Base):
     reply_to_id = Column(Integer, ForeignKey("messages.id", ondelete="SET NULL"), nullable=True)
     is_read = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
-    edited = Column(Boolean, nullable=False, default=False, server_default="0")
+    edited = Column(Boolean, nullable=False, default=False, server_default=text("FALSE"))
     edited_at = Column(DateTime, nullable=True)
 
     sender = relationship("Student", foreign_keys=[sender_id], back_populates="messages_sent")

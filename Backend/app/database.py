@@ -1,11 +1,12 @@
 import os
 import logging
+import re
 import ssl
 import time
 from pathlib import Path
 from typing import Callable, Generator, Iterable, Optional, TypeVar
 
-from sqlalchemy import Text, create_engine, inspect, text
+from sqlalchemy import Text, create_engine, event, inspect, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.pool import StaticPool
@@ -46,6 +47,9 @@ else:
 
 if database_url.get_backend_name() == "mysql":
     database_url = database_url.set(drivername="mysql+pymysql")
+elif database_url.get_backend_name() in {"postgres", "postgresql"}:
+    database_url = database_url.set(drivername="postgresql+psycopg2")
+DATABASE_URL = database_url.render_as_string(hide_password=False)
 
 
 # Create SQLAlchemy engine and session factory
@@ -72,10 +76,19 @@ else:
         database_url,
         connect_args=connect_args,
         pool_pre_ping=True,
+        pool_recycle=300,
         pool_size=20,
         max_overflow=10,
         pool_timeout=30,
     )
+    if engine.dialect.name == "postgresql":
+        @event.listens_for(engine, "connect")
+        def _set_postgresql_session_timezone(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("SET TIME ZONE 'UTC'")
+            finally:
+                cursor.close()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 T = TypeVar("T")
@@ -145,9 +158,19 @@ def _add_column_if_missing(table_name: str, column_name: str, column_definition:
         return
 
     try:
+        quoted_table = engine.dialect.identifier_preparer.quote(table_name)
+        quoted_column = engine.dialect.identifier_preparer.quote(column_name)
+        if engine.dialect.name == "postgresql":
+            column_definition = re.sub(
+                r"(BOOLEAN\s+NOT\s+NULL\s+DEFAULT)\s+[01]\b",
+                lambda match: f"{match.group(1)} "
+                + ("TRUE" if match.group(0).rstrip().endswith("1") else "FALSE"),
+                column_definition,
+                flags=re.IGNORECASE,
+            )
         with engine.begin() as connection:
             connection.execute(text(
-                f"ALTER TABLE `{table_name}` ADD COLUMN `{column_name}` {column_definition}"
+                f"ALTER TABLE {quoted_table} ADD COLUMN {quoted_column} {column_definition}"
             ))
     except SQLAlchemyError:
         inspector = inspect(engine)
@@ -214,6 +237,29 @@ def _migrate_missing_legacy_model_columns() -> None:
     for table_name, column_name, definition in additions:
         if table_name in existing_tables:
             _add_column_if_missing(table_name, column_name, definition)
+    _backfill_null_category_active_status()
+
+
+def _backfill_null_category_active_status() -> None:
+    """Treat legacy categories without an active flag as active."""
+    inspector = inspect(engine)
+    if "categories" not in inspector.get_table_names():
+        return
+    category_columns = {
+        column["name"] for column in inspector.get_columns("categories")
+    }
+    if "is_active" not in category_columns:
+        return
+
+    with engine.begin() as connection:
+        result = connection.execute(text(
+            "UPDATE categories SET is_active = TRUE WHERE is_active IS NULL"
+        ))
+    if result.rowcount:
+        logging.getLogger("app.startup").info(
+            "Marked %d legacy categories active because is_active was NULL.",
+            result.rowcount,
+        )
 
 
 def missing_model_columns(table_names: Optional[Iterable[str]] = None) -> dict[str, list[str]]:
@@ -379,7 +425,7 @@ def _init_db_once() -> None:
             with engine.begin() as connection:
                 connection.execute(text(
                     "UPDATE password_resets "
-                    "SET is_used = 1, otp_code = '', delivery_status = 'invalidated'"
+                    "SET is_used = TRUE, otp_code = '', delivery_status = 'invalidated'"
                 ))
         _migrate_password_reset_expiry_column()
         if engine.dialect.name == "mysql":
@@ -803,8 +849,8 @@ def _init_db_once() -> None:
         # Update existing records to set default values for notifications
         with engine.begin() as connection:
             connection.execute(text(
-                "UPDATE students SET notif_pay_inapp = 1 "
-                "WHERE notif_pay_inapp IS NULL OR notif_pay_inapp = 0"
+                "UPDATE students SET notif_pay_inapp = TRUE "
+                "WHERE notif_pay_inapp IS NULL OR notif_pay_inapp = FALSE"
             ))
         if engine.dialect.name == "mysql":
             for column_name in ("college", "department"):
