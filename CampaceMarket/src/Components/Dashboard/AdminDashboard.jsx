@@ -1276,6 +1276,8 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
   const [selectedPaymentDetail, setSelectedPaymentDetail] = useState(null);
   const [paymentVerificationLoading, setPaymentVerificationLoading] = useState(false);
   const [paymentVerificationMessage, setPaymentVerificationMessage] = useState('');
+  const [payoutRetryLoading, setPayoutRetryLoading] = useState(false);
+  const [payoutRetryMessage, setPayoutRetryMessage] = useState('');
   const [gatewayStatus, setGatewayStatus] = useState({
     gateway: 'Checking...',
     webhook: 'Checking...',
@@ -2734,6 +2736,67 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
       setPaymentVerificationMessage(`Verification check: ${error.message || 'Unable to verify payment.'}`);
     } finally {
       setPaymentVerificationLoading(false);
+    }
+  };
+
+  const handleRetryPayout = async () => {
+    const payoutId = selectedPaymentDetail?.payout_id;
+    if (!payoutId || payoutRetryLoading) return;
+
+    setPayoutRetryLoading(true);
+    setPayoutRetryMessage('');
+    try {
+      const adminToken = localStorage.getItem('admin_token')
+        || localStorage.getItem('token')
+        || getAdminSessionToken();
+      const authorization = adminToken
+        ? (/^Bearer\s/i.test(adminToken) ? adminToken : `Bearer ${adminToken}`)
+        : '';
+      const response = await fetch(`${API_BASE_URL}/api/admin/payouts/${encodeURIComponent(payoutId)}/retry`, {
+        method: 'POST',
+        headers: authorization ? { Authorization: authorization } : {},
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.success === false) {
+        const detail = typeof data.detail === 'string'
+          ? data.detail
+          : data.detail?.message || 'Unable to retry this payout.';
+        setPayoutRetryMessage(`Payout retry: ${detail}`);
+        return;
+      }
+
+      const transactionStatus = data.transaction_status
+        || (data.status === 'completed' ? 'Successful' : data.status);
+      setPaymentsList((previous) => previous.map((payment) => (
+        payment.transaction_id === selectedPaymentDetail.transaction_id
+          ? {
+            ...payment,
+            status: transactionStatus || payment.status,
+            provider_reference: data.provider_reference || payment.provider_reference,
+            failure_reason: data.failure_reason || null,
+          }
+          : payment
+      )));
+      setSelectedPaymentDetail((previous) => previous ? {
+        ...previous,
+        status: transactionStatus || previous.status,
+        provider_reference: data.provider_reference || previous.provider_reference,
+        failure_reason: data.failure_reason || null,
+      } : previous);
+      setPayoutRetryMessage(
+        data.failure_reason
+        || data.message
+        || `Payout retry status: ${data.status}.`,
+      );
+      await fetchPaymentsData();
+      refreshAuditLogs();
+      if (data.status !== 'failed') {
+        notifySuccess('Payout retry submitted.', `admin-payout-retry-${payoutId}`);
+      }
+    } catch (error) {
+      setPayoutRetryMessage(`Payout retry: ${error.message || 'Unable to retry this payout.'}`);
+    } finally {
+      setPayoutRetryLoading(false);
     }
   };
 
@@ -6655,7 +6718,7 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                         <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Order ID</p><p className="truncate whitespace-nowrap font-mono text-xs" title={payment.order_id}>{payment.order_id || '—'}</p></div>
                         <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Amount</p><p className={`whitespace-nowrap font-semibold ${amount.color}`}>{amount.text}</p></div>
                         <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Payment Type</p><p className="break-words">{payment.payment_type || '—'}</p></div>
-                        <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Payment Method</p><p className="break-words">{payment.payment_method || '—'}</p></div>
+                        <div className="min-w-0"><p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Payment Method</p><p className="notranslate break-words" translate="no">{payment.payment_method || '—'}</p></div>
                       </div>
                       <div className="mt-3 flex min-w-0 items-center justify-between gap-3">
                         <div className="min-w-0">
@@ -6663,7 +6726,7 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                           <p className="whitespace-nowrap text-sm">{new Date(payment.created_date || payment.date).toLocaleDateString()}</p>
                           <p className="whitespace-nowrap text-xs text-slate-500">{new Date(payment.created_date || payment.date).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</p>
                         </div>
-                        <ActionButton type="button" onClick={() => { setPaymentVerificationMessage(''); setSelectedPaymentDetail(payment); }} className="border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100">View Details</ActionButton>
+                        <ActionButton type="button" onClick={() => { setPaymentVerificationMessage(''); setPayoutRetryMessage(''); setSelectedPaymentDetail(payment); }} className="border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100">View Details</ActionButton>
                       </div>
                     </article>
                   );
@@ -6697,14 +6760,14 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                         <td className="min-w-[100px] px-4 py-3 align-middle"><span className="whitespace-nowrap font-mono text-xs">{payment.order_id || '—'}</span></td>
                         <td className="min-w-[120px] px-4 py-3 align-middle"><span className={`whitespace-nowrap font-semibold ${amount.color}`}>{amount.text}</span></td>
                         <td className="min-w-[150px] px-4 py-3 align-middle">{payment.payment_type}</td>
-                        <td className="min-w-[140px] px-4 py-3 align-middle">{payment.payment_method}</td>
+                        <td className="notranslate min-w-[140px] px-4 py-3 align-middle" translate="no">{payment.payment_method}</td>
                         <td className="min-w-[130px] px-4 py-3 align-middle"><StatusBadge status={payment.status || 'Pending'} /></td>
                         <td className="min-w-[170px] px-4 py-3 align-middle text-slate-500">
                           <time className="block whitespace-nowrap text-sm">{transactionDate.toLocaleDateString()}</time>
                           <time className="block whitespace-nowrap text-xs text-slate-400">{transactionDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
                         </td>
                         <td className="sticky right-0 z-10 min-w-[140px] bg-white px-4 py-3 align-middle shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.4)]">
-                          <ActionButton type="button" onClick={() => { setPaymentVerificationMessage(''); setSelectedPaymentDetail(payment); }} className="border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100">View Details</ActionButton>
+                          <ActionButton type="button" onClick={() => { setPaymentVerificationMessage(''); setPayoutRetryMessage(''); setSelectedPaymentDetail(payment); }} className="border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100">View Details</ActionButton>
                         </td>
                       </tr>
                     );
@@ -6731,22 +6794,22 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                   <div className="flex items-center justify-between border-b border-slate-200 pb-4">
                     <div>
                       <p className="text-[11px] font-bold uppercase tracking-[0.25em] text-sky-600">Transaction Detail</p>
-                      <h3 className="mt-1 text-2xl font-black text-slate-950">{selectedPaymentDetail.transaction_id}</h3>
+                      <h3 className="notranslate mt-1 text-2xl font-black text-slate-950" translate="no">{selectedPaymentDetail.transaction_id}</h3>
                     </div>
-                    <button type="button" onClick={() => { setPaymentVerificationMessage(''); setSelectedPaymentDetail(null); }} className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm font-bold text-slate-600">✕</button>
+                    <button type="button" onClick={() => { setPaymentVerificationMessage(''); setPayoutRetryMessage(''); setSelectedPaymentDetail(null); }} className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-sm font-bold text-slate-600">✕</button>
                   </div>
 
                   <div className="mt-5 grid gap-4 sm:grid-cols-2">
                     <div className="rounded-2xl bg-slate-50 p-4">
                       <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Transaction ID</p>
-                      <p className="mt-2 text-base font-black text-slate-900">{selectedPaymentDetail.transaction_id}</p>
+                      <p className="notranslate mt-2 text-base font-black text-slate-900" translate="no">{selectedPaymentDetail.transaction_id}</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
                       <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Buyer ID</p>
                       <p className="mt-2 text-base font-black text-slate-900">{selectedPaymentDetail.buyer_id}</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Seller</p>
+                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Seller ID</p>
                       <p className="mt-2 text-base font-black text-slate-900">{selectedPaymentDetail.seller_id}</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
@@ -6759,7 +6822,7 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
                       <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Payment Method</p>
-                      <p className="mt-2 text-base font-black text-slate-900">{selectedPaymentDetail.payment_method}</p>
+                      <p className="notranslate mt-2 text-base font-black text-slate-900" translate="no">{selectedPaymentDetail.payment_method || 'Unavailable'}</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
                       <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Status</p>
@@ -6777,19 +6840,43 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                       <p className="mt-2 text-base font-black text-slate-900">{selectedPaymentDetail.completed_date ? new Date(selectedPaymentDetail.completed_date).toLocaleString() : 'Not completed'}</p>
                     </div>
                     <div className="rounded-2xl bg-slate-50 p-4">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Chapa Reference</p>
-                      <p className="mt-2 break-words text-base font-black text-slate-900">{selectedPaymentDetail.chapa_reference || 'Not applicable'}</p>
+                      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">Reference Number</p>
+                      <p className="notranslate mt-2 break-words text-base font-black text-slate-900" translate="no">
+                        {selectedPaymentDetail.provider_reference
+                          || selectedPaymentDetail.chapa_ref
+                          || selectedPaymentDetail.chapa_reference
+                          || selectedPaymentDetail.transaction_id
+                          || 'Not applicable'}
+                      </p>
                     </div>
                   </div>
 
-                  {selectedPaymentDetail.status !== 'Successful' && (
+                  {String(selectedPaymentDetail.payment_type || '').toLowerCase() === 'seller payout'
+                    && selectedPaymentDetail.status !== 'Successful' && (
                     <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4">
-                      <p className="text-sm font-bold text-red-700">🔴 Failed verification status</p>
-                      <button type="button" onClick={handleRetryPaymentVerification} disabled={paymentVerificationLoading} className="mt-3 rounded-full bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60">
-                        {paymentVerificationLoading ? 'Verifying...' : 'Retry Verification'}
-                      </button>
-                      {paymentVerificationMessage && <p className="mt-2 text-xs font-semibold text-red-700">{paymentVerificationMessage}</p>}
+                      <p className="text-sm font-bold text-red-700">Seller payout status: {selectedPaymentDetail.status}</p>
+                      <p className="mt-2 text-xs font-semibold text-red-700">
+                        Failure reason: {selectedPaymentDetail.failure_reason || 'No failure reason recorded.'}
+                      </p>
+                      {String(selectedPaymentDetail.transaction_id || '').startsWith('ORDER-PAYOUT-')
+                        && selectedPaymentDetail.payout_id && (
+                          <button type="button" onClick={handleRetryPayout} disabled={payoutRetryLoading} className="mt-3 rounded-full bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60">
+                            {payoutRetryLoading ? 'Retrying payout...' : 'Retry Payout'}
+                          </button>
+                      )}
+                      {payoutRetryMessage && <p className="mt-2 text-xs font-semibold text-red-700">{payoutRetryMessage}</p>}
                     </div>
+                  )}
+                  {selectedPaymentDetail.payment_type === 'Product Purchase'
+                    && /^TX-/i.test(String(selectedPaymentDetail.transaction_id || ''))
+                    && selectedPaymentDetail.status !== 'Successful' && (
+                      <div className="mt-5 rounded-2xl border border-red-200 bg-red-50 p-4">
+                        <p className="text-sm font-bold text-red-700">🔴 Failed verification status</p>
+                        <button type="button" onClick={handleRetryPaymentVerification} disabled={paymentVerificationLoading} className="mt-3 rounded-full bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60">
+                          {paymentVerificationLoading ? 'Verifying...' : 'Retry Verification'}
+                        </button>
+                        {paymentVerificationMessage && <p className="mt-2 text-xs font-semibold text-red-700">{paymentVerificationMessage}</p>}
+                      </div>
                   )}
 
                   {selectedPaymentDetail.payment_type && (
@@ -6799,7 +6886,7 @@ function AdminDashboard({ onLogout, onNavigate, onSessionExpired, onSessionTimeo
                     </div>
                   )}
                   <div className="mt-6 flex justify-end border-t border-slate-100 pt-4">
-                    <button type="button" onClick={() => { setPaymentVerificationMessage(''); setSelectedPaymentDetail(null); }} className="btn-primary rounded-full px-5 py-2.5 text-sm font-bold">
+                    <button type="button" onClick={() => { setPaymentVerificationMessage(''); setPayoutRetryMessage(''); setSelectedPaymentDetail(null); }} className="btn-primary rounded-full px-5 py-2.5 text-sm font-bold">
                       Back
                     </button>
                   </div>

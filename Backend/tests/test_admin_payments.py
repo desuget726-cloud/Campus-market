@@ -6,7 +6,16 @@ os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import main as main_module
 from app.database import Base
-from app.models import Order, Product, Student, Transaction, Wallet
+from app.models import (
+    Order,
+    PayoutProvider,
+    PayoutTransaction,
+    Product,
+    SellerPaymentAccount,
+    Student,
+    Transaction,
+    Wallet,
+)
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -143,6 +152,7 @@ class AdminPaymentsEndpointTests(unittest.TestCase):
 
         self.assertEqual(payment["seller_id"], self.seller.student_id)
         self.assertEqual(payment["order_id"], "-")
+        self.assertEqual(payment["payment_method"], "Wallet")
 
     def test_chapa_deposit_uses_system_as_seller(self):
         transaction = Transaction(
@@ -161,6 +171,119 @@ class AdminPaymentsEndpointTests(unittest.TestCase):
 
         self.assertEqual(payment["seller_id"], "System (Chapa)")
         self.assertEqual(payment["order_id"], "-")
+        self.assertEqual(payment["payment_method"], "Chapa")
+        self.assertEqual(payment["chapa_reference"], transaction.tx_id)
+
+    def test_non_chapa_wallet_deposit_is_not_labeled_as_chapa(self):
+        transaction = Transaction(
+            student_id=self.buyer.student_id,
+            wallet_id=self.buyer_wallet.id,
+            tx_id="WALLET-DEPOSIT-1",
+            type="Wallet Deposit",
+            amount=Decimal("200.00"),
+            description="Wallet deposit",
+            status="Successful",
+        )
+        self.db.add(transaction)
+        self.db.flush()
+
+        payment = self.get_payment(transaction.tx_id)
+
+        self.assertEqual(payment["payment_method"], "Wallet")
+        self.assertIsNone(payment["chapa_reference"])
+
+    def test_seller_payout_returns_chapa_provider_reference(self):
+        provider = PayoutProvider(
+            name="Chapa Test Bank",
+            type="bank",
+            code="12345",
+        )
+        self.db.add(provider)
+        self.db.flush()
+        account = SellerPaymentAccount(
+            student_id=self.seller.student_id,
+            provider_id=provider.id,
+            business_name=self.seller.name,
+            bank_code=provider.code,
+            account_name=self.seller.name,
+        )
+        self.db.add(account)
+        self.db.flush()
+
+        reference = "PAYOUT-CHAPA-REFERENCE-1"
+        self.db.add_all([
+            PayoutTransaction(
+                student_id=self.seller.student_id,
+                wallet_id=self.seller_wallet.id,
+                payout_account_id=account.id,
+                provider_id=provider.id,
+                amount=Decimal("150.00"),
+                status="completed",
+                provider_reference="CHAPA-PROVIDER-1",
+                internal_reference=reference,
+            ),
+            Transaction(
+                student_id=self.seller.student_id,
+                wallet_id=self.seller_wallet.id,
+                tx_id=reference,
+                type="Seller Payout",
+                amount=Decimal("-150.00"),
+                description="Seller payout",
+                status="Successful",
+            ),
+        ])
+        self.db.flush()
+
+        payment = self.get_payment(reference)
+
+        self.assertEqual(payment["payment_method"], "Chapa")
+        self.assertEqual(payment["provider_reference"], "CHAPA-PROVIDER-1")
+
+    def test_order_payout_resolves_buyer_seller_order_and_failure_details(self):
+        order = self.create_order()
+        order.seller_id = self.seller.student_id
+        provider = PayoutProvider(name="Chapa Test Bank", type="bank", code="12345")
+        self.db.add(provider)
+        self.db.flush()
+        account = SellerPaymentAccount(
+            student_id=self.seller.student_id,
+            provider_id=provider.id,
+            business_name=self.seller.name,
+            bank_code=provider.code,
+            account_name=self.seller.name,
+        )
+        self.db.add(account)
+        self.db.flush()
+
+        reference = f"ORDER-PAYOUT-{order.id}"
+        self.db.add_all([
+            PayoutTransaction(
+                student_id=self.seller.student_id,
+                payout_account_id=account.id,
+                provider_id=provider.id,
+                amount=Decimal("90.00"),
+                status="failed",
+                failure_reason="Chapa test transfers are unsupported.",
+                internal_reference=reference,
+            ),
+            Transaction(
+                student_id=self.seller.student_id,
+                tx_id=reference,
+                type="Seller Payout",
+                amount=Decimal("-90.00"),
+                description=f"Seller payout for order #{order.id}",
+                status="Failed",
+            ),
+        ])
+        self.db.flush()
+
+        payment = self.get_payment(reference)
+
+        self.assertEqual(payment["buyer_id"], self.buyer.student_id)
+        self.assertEqual(payment["seller_id"], self.seller.student_id)
+        self.assertEqual(payment["order_id"], order.id)
+        self.assertEqual(payment["failure_reason"], "Chapa test transfers are unsupported.")
+        self.assertIsNotNone(payment["payout_id"])
 
     def test_order_refund_keeps_order_and_seller(self):
         order = self.create_order()

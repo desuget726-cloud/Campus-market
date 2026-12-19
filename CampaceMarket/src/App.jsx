@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Navbar from './Components/Navbars/Navbar';
 import TopBar from './Components/Navbars/TopBar';
 import RegisterForm from './Components/Authontication/RegisterForm';
@@ -77,23 +77,46 @@ const getStoredAccessToken = () => {
     return '';
   }
 };
+const normalizeChapaReturnTo = (value) => {
+  const normalized = normalizeInternalReturnTo(value);
+  if (!normalized) return null;
+
+  const returnUrl = new URL(normalized, window.location.origin);
+  returnUrl.pathname = returnUrl.pathname.replace(/\/login(?=\/dashboard(?:\/|$))/i, '');
+  Array.from(returnUrl.searchParams.entries()).forEach(([key, parameterValue]) => {
+    const normalizedKey = key.replace(/^(?:amp;)+/i, '');
+    if (normalizedKey === key) return;
+    if (!returnUrl.searchParams.has(normalizedKey)) {
+      returnUrl.searchParams.append(normalizedKey, parameterValue);
+    }
+    returnUrl.searchParams.delete(key);
+  });
+  return `${returnUrl.pathname}${returnUrl.search}${returnUrl.hash}`;
+};
 const getStudentDashboardLink = () => {
   if (typeof window === 'undefined') {
     return { tab: 'home', section: null, itemId: null };
   }
-  const orderLink = parseOrderDashboardLink(window.location.href);
+  const currentUrl = getChapaReturnTo() || window.location.href;
+  const orderLink = parseOrderDashboardLink(currentUrl);
   if (orderLink?.hasOrderParameter) return orderLink;
-  return parseStudentDashboardLink(window.location.href)
+  return parseStudentDashboardLink(currentUrl)
     || { tab: 'home', section: null, itemId: null };
 };
 const getChapaReturnTo = () => {
-  const pathname = typeof window === 'undefined' ? '' : window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (typeof window === 'undefined') return null;
+  const returnTo = normalizeChapaReturnTo(
+    `${window.location.pathname}${window.location.search}${window.location.hash}`,
+  );
+  if (!returnTo) return null;
+  const returnUrl = new URL(returnTo, window.location.origin);
+  const pathname = returnUrl.pathname.replace(/\/+$/, '').toLowerCase();
   if (pathname !== '/dashboard' && !pathname.startsWith('/dashboard/')) {
     return null;
   }
-  const params = new URLSearchParams(window.location.search);
+  const params = returnUrl.searchParams;
   if (!params.get('tx_ref') && !params.get('trx_ref') && !params.get('ref_id')) return null;
-  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  return returnTo;
 };
 const redirectToLoginPreservingChapaReturn = () => {
   const returnTo = getChapaReturnTo();
@@ -181,6 +204,7 @@ function AppContent() {
     try {
       const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (pathname === '/login') return 'login';
+      if (pathname === '/login/dashboard') return 'login';
       if (pathname === '/signup' || pathname === '/register') return 'register';
       if ((!pathname || pathname === '/') && new URLSearchParams(window.location.search).has('search')) return 'home';
       const saved = window.localStorage.getItem(SESSION_STORAGE_KEY);
@@ -692,7 +716,7 @@ function AppContent() {
     setLoginMessage('');
     const productAction = getPendingProductAction();
     const loginParams = new URLSearchParams(window.location.search);
-    const returnTo = normalizeInternalReturnTo(loginParams.get('returnTo'));
+    const returnTo = normalizeChapaReturnTo(loginParams.get('returnTo'));
     const returnOrderLink = returnTo ? parseOrderDashboardLink(returnTo) : null;
     const returnDashboardLink = returnTo ? parseStudentDashboardLink(returnTo) : null;
     const returnHasPaymentReference = returnTo
@@ -819,10 +843,21 @@ function AppContent() {
   const canAccessStudentDashboard = isStudentSessionVerified && hasUser && activeRole === 'student';
   const canAccessAdminDashboard = hasUser && activeRole === 'admin' && Boolean(getAccessToken(null, user));
 
+  useLayoutEffect(() => {
+    const returnTo = getChapaReturnTo();
+    if (!returnTo) return;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentUrl !== returnTo) {
+      window.history.replaceState(window.history.state, '', returnTo);
+    }
+  }, []);
+
   useEffect(() => {
     const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     const isDashboardRoute = pathname === '/dashboard'
       || pathname.startsWith('/dashboard/')
+      || pathname === '/login/dashboard'
+      || pathname.startsWith('/login/dashboard/')
       || ['student-dashboard', 'admin-dashboard'].includes(currentView);
     if (!isDashboardRoute) return;
 

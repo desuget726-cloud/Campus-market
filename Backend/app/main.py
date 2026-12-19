@@ -376,10 +376,13 @@ def _get_chapa_product_return_url(tx_ref: Optional[str] = None) -> str:
     query = {"mode": "buyer", "tab": "orders"}
     if tx_ref:
         query["tx_ref"] = tx_ref
+    frontend_path = parsed.path.rstrip("/")
+    if frontend_path.rsplit("/", 1)[-1].casefold() == "login":
+        frontend_path = frontend_path.rsplit("/", 1)[0]
     return urlunsplit((
         parsed.scheme,
         parsed.netloc,
-        f"{parsed.path.rstrip('/')}/dashboard",
+        f"{frontend_path}/dashboard",
         urlencode(query),
         "",
     ))
@@ -1338,6 +1341,14 @@ def _submit_chapa_order_payout(db: Session, payout_id: int) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Seller payout was not found.")
     if payout.status in {"completed", "failed", "cancelled", "canceled"}:
         return {"status": payout.status, "provider_reference": payout.provider_reference}
+    if payout.is_test_mode:
+        status_value = _apply_chapa_order_payout_status(db, payout_id, "completed")
+        payout = db.query(PayoutTransaction).filter(PayoutTransaction.id == payout_id).first()
+        return {
+            "status": status_value,
+            "provider_reference": payout.provider_reference,
+            "message": "Test Mode payout simulated; no transfer was sent.",
+        }
 
     account = db.query(SellerPaymentAccount).filter(
         SellerPaymentAccount.id == payout.payout_account_id,
@@ -17676,8 +17687,7 @@ def confirm_student_order_receipt(
                 PayoutProvider.id == account.provider_id if account else None,
                 PayoutProvider.is_active.is_(True),
             ).first()
-            adapter = get_payout_adapter(provider.code) if provider else None
-            if not account or not provider or adapter is None:
+            if not account or not provider:
                 raise HTTPException(status_code=409, detail="The seller's active Chapa payout account is unavailable.")
 
             amount = (
@@ -17693,6 +17703,9 @@ def confirm_student_order_receipt(
                     test_mode = get_chapa_mode() == "test"
                 except PayoutProviderError as error:
                     raise HTTPException(status_code=503, detail="Chapa payout configuration is unavailable.") from error
+                adapter = None if test_mode else get_payout_adapter(provider.code)
+                if not test_mode and adapter is None:
+                    raise HTTPException(status_code=409, detail="The seller's active Chapa payout account is unavailable.")
                 payout = PayoutTransaction(
                     student_id=order.seller_id,
                     wallet_id=None,
@@ -21629,6 +21642,64 @@ async def reconcile_selected_payouts(
     return {"success": True, "action": action, "summary": summary}
 
 
+@app.post("/api/admin/payouts/{payout_id}/retry")
+def retry_admin_order_payout(
+    payout_id: int,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db),
+):
+    _require_admin(authorization, None, db)
+    payout = db.query(PayoutTransaction).filter(
+        PayoutTransaction.id == payout_id,
+    ).with_for_update().first()
+    if not payout:
+        raise HTTPException(status_code=404, detail="Seller payout was not found.")
+    prefix = "ORDER-PAYOUT-"
+    if not str(payout.internal_reference or "").startswith(prefix):
+        raise HTTPException(status_code=400, detail="Only marketplace order payouts can be retried here.")
+    try:
+        order_id = int(payout.internal_reference[len(prefix):])
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="The seller payout reference is invalid.") from error
+    if str(payout.status or "").lower() not in {"failed", "cancelled", "canceled"}:
+        raise HTTPException(status_code=409, detail="Only failed marketplace payouts can be retried.")
+    if payout.provider_reference and not payout.is_test_mode:
+        raise HTTPException(
+            status_code=409,
+            detail="This payout has a provider reference. Resolve it with Chapa before sending another transfer to avoid a duplicate payout.",
+        )
+    order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
+    if (
+        not order
+        or _normalize_payment_status(order.payment_status) != "Successful"
+        or _normalize_order_status(order.status) != "Completed"
+    ):
+        raise HTTPException(status_code=409, detail="The order must be paid and completed before its payout can be retried.")
+
+    transaction = db.query(Transaction).filter(
+        Transaction.tx_id == payout.internal_reference,
+    ).with_for_update().first()
+    payout.status = "pending"
+    payout.failure_reason = None
+    if transaction:
+        transaction.status = "Pending"
+    db.commit()
+
+    result = _submit_chapa_order_payout(db, payout_id)
+    payout = db.query(PayoutTransaction).filter(PayoutTransaction.id == payout_id).first()
+    transaction = db.query(Transaction).filter(
+        Transaction.tx_id == payout.internal_reference,
+    ).first()
+    return {
+        "success": True,
+        "status": payout.status,
+        "transaction_status": transaction.status if transaction else None,
+        "provider_reference": payout.provider_reference,
+        "failure_reason": payout.failure_reason,
+        "message": result.get("message"),
+    }
+
+
 @app.get("/api/admin/payouts/pending-approval")
 def get_pending_payout_approvals(
     authorization: Optional[str] = Header(None, alias="Authorization"),
@@ -23623,7 +23694,16 @@ def get_admin_payments_endpoint(
         query = db.query(
             Transaction,
             Wallet.student_id.label("wallet_owner_id"),
-        ).outerjoin(Wallet, Transaction.wallet_id == Wallet.id)
+            PayoutTransaction.provider_reference.label("provider_reference"),
+            PayoutTransaction.id.label("payout_id"),
+            PayoutTransaction.failure_reason.label("failure_reason"),
+        ).outerjoin(
+            Wallet,
+            Transaction.wallet_id == Wallet.id,
+        ).outerjoin(
+            PayoutTransaction,
+            PayoutTransaction.internal_reference == Transaction.tx_id,
+        )
 
         if search and search.strip():
             term = f"%{search.strip()}%"
@@ -23656,7 +23736,7 @@ def get_admin_payments_endpoint(
                 re.IGNORECASE,
             )
             reference_match = re.fullmatch(
-                r"(?:REFUND|RELEASE|ORDER)[-_](\d+)",
+                r"(?:REFUND|RELEASE|ORDER(?:-PAYOUT)?)[-_](\d+)",
                 transaction.tx_id or "",
                 re.IGNORECASE,
             )
@@ -23665,7 +23745,7 @@ def get_admin_payments_endpoint(
 
         order_ids = {
             order_id
-            for transaction, _ in transactions
+            for transaction, _, _, _, _ in transactions
             if (order_id := get_order_id(transaction)) is not None
         }
         orders_by_id = {}
@@ -23679,33 +23759,36 @@ def get_admin_payments_endpoint(
             orders_by_id = {
                 order.id: {
                     "id": order.id,
+                    "buyer_id": order.student_id,
                     "seller_id": order.seller_id or product_seller or "-",
                 }
                 for order, product_seller in order_rows
             }
 
         results = []
-        for tx, wallet_owner_id in transactions:
+        for tx, wallet_owner_id, provider_reference, payout_id, failure_reason in transactions:
             payment_type_value = _normalize_payment_type(tx.type or tx.description or "Product Purchase")
             payment_status = _normalize_payment_status(tx.status or "Pending")
             payment_source = f"{tx.type or ''} {tx.description or ''}".lower()
             is_chapa_deposit = payment_type_value == "Wallet Deposit" and "chapa" in payment_source
             is_chapa_product_payment = payment_type_value == "Product Purchase" and tx.wallet_id is None
-            is_wallet_withdrawal = (
+            is_order_payout = str(tx.tx_id or "").upper().startswith("ORDER-PAYOUT-")
+            is_wallet_withdrawal = not is_order_payout and (
                 payment_type_value in {"Seller Payout", "Wallet Withdrawal"}
                 or str(tx.tx_id or "").upper().startswith("PAYOUT-")
             )
             parsed_order_id = None if is_chapa_deposit or is_wallet_withdrawal else get_order_id(tx)
             related_order = orders_by_id.get(parsed_order_id)
             payment_method = (
-                "Chapa" if payment_type_value == "Wallet Deposit" or is_chapa_product_payment
+                "Chapa" if is_chapa_deposit or is_chapa_product_payment or payment_type_value == "Seller Payout"
                 else "Wallet" if payment_type_value == "Product Purchase"
-                else "SantimPay" if payment_type_value == "Seller Payout"
                 else "Wallet"
             )
             seller_display = (
                 "System (Chapa)"
                 if is_chapa_deposit
+                else related_order["seller_id"]
+                if is_order_payout and related_order
                 else (wallet_owner_id or tx.student_id or "-")
                 if is_wallet_withdrawal
                 else related_order["seller_id"]
@@ -23716,9 +23799,10 @@ def get_admin_payments_endpoint(
             results.append({
                 "id": tx.id,
                 "transaction_id": tx.tx_id,
-                "buyer_id": tx.student_id,
+                "buyer_id": related_order["buyer_id"] if is_order_payout and related_order else tx.student_id,
                 "seller_id": seller_display,
                 "order_id": related_order["id"] if related_order else "-",
+                "payout_id": payout_id,
                 "amount": float(tx.amount or 0),
                 "payment_type": payment_type_value,
                 "payment_method": payment_method,
@@ -23726,6 +23810,8 @@ def get_admin_payments_endpoint(
                 "date": tx.created_at.isoformat() if tx.created_at else None,
                 "created_date": tx.created_at.isoformat() if tx.created_at else None,
                 "completed_date": tx.created_at.isoformat() if payment_status == "Successful" and tx.created_at else None,
+                "provider_reference": provider_reference,
+                "failure_reason": failure_reason,
                 "chapa_reference": tx.tx_id if payment_method == "Chapa" else None,
                 "student_id": tx.student_id,
                 "type": tx.type,

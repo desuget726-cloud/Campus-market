@@ -318,6 +318,30 @@ describe('admin dashboard default section', () => {
     expect(window.location.pathname + window.location.search).toBe(returnTo);
   });
 
+  it('normalizes legacy escaped Chapa return parameters and login dashboard paths', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/login/dashboard?mode=buyer&amp%3Btab=orders&amp%3Btx_ref=TX-LEGACY-42',
+    );
+    vi.spyOn(window, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({}),
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText('Login Form')).toBeTruthy();
+    const returnTo = '/dashboard?mode=buyer&tab=orders&tx_ref=TX-LEGACY-42';
+    expect(new URLSearchParams(window.location.search).get('returnTo')).toBe(returnTo);
+    fireEvent.click(screen.getByRole('button', { name: 'Complete Student Login' }));
+
+    expect(await screen.findByText('Student section: orders')).toBeTruthy();
+    expect(window.location.pathname + window.location.search).toBe(returnTo);
+  });
+
   it('does not restore a saved student dashboard view without a user session', async () => {
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
       currentView: 'student-dashboard',

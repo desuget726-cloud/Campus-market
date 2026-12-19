@@ -594,6 +594,7 @@ def test_order_verification_marks_confirmed_payment_successful(market, monkeypat
 def test_confirm_receipt_releases_seller_net_payout_once(market, monkeypatch):
     client, session_factory, product_id = market
     _create_chapa_seller_account(session_factory)
+    monkeypatch.setattr(main_module, "get_chapa_mode", lambda: "live")
     order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
     with session_factory() as db:
         order = db.query(Order).filter_by(id=order_id).one()
@@ -705,6 +706,104 @@ def test_confirm_receipt_releases_seller_net_payout_once(market, monkeypatch):
     assert webhook_result["status"] == "completed"
     with session_factory() as db:
         assert db.query(Order).filter_by(id=order_id).one().is_funds_released is True
+
+
+def test_test_mode_handover_completes_payout_without_chapa_transfer(market, monkeypatch):
+    client, session_factory, product_id = market
+    _create_chapa_seller_account(session_factory)
+    order_id, tx_ref = _create_pending_chapa_order(session_factory, product_id)
+    with session_factory() as db:
+        db.query(Order).filter_by(id=order_id).one().seller_commission = Decimal("10.00")
+        db.commit()
+    monkeypatch.setattr(main_module, "get_chapa_mode", lambda: "test")
+    monkeypatch.setattr(
+        main_module,
+        "_request_chapa_verification",
+        lambda reference: {
+            "tx_ref": reference,
+            "amount": Decimal("100.00"),
+            "currency": "ETB",
+            "status": "Successful",
+        },
+    )
+
+    verified = client.get(f"/api/payment/verify/{tx_ref}", headers=_headers())
+    assert verified.status_code == 200, verified.text
+
+    response = client.post(
+        f"/api/student/orders/{order_id}/confirm-receipt",
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["order"]["payment_status"] == "Successful"
+    assert response.json()["order"]["status"] == "Completed"
+    assert response.json()["payout"]["status"] == "completed"
+    assert "Test Mode payout simulated" in response.json()["payout"]["message"]
+    with session_factory() as db:
+        payout = db.query(main_module.PayoutTransaction).one()
+        assert payout.is_test_mode is True
+        assert payout.status == "completed"
+        assert payout.failure_reason is None
+        assert db.query(Order).filter_by(id=order_id).one().is_funds_released is True
+        assert db.query(Transaction).filter_by(tx_id=f"ORDER-PAYOUT-{order_id}").one().status == "Successful"
+
+
+def test_admin_can_retry_failed_test_mode_order_payout(market, monkeypatch):
+    client, session_factory, product_id = market
+    _create_chapa_seller_account(session_factory)
+    with session_factory() as db:
+        product = db.query(Product).filter_by(id=product_id).one()
+        order = Order(
+            student_id="buyer-1",
+            product_id=product.id,
+            title=product.title,
+            price=product.price,
+            seller_id="seller-1",
+            status="Completed",
+            payment_status="Successful",
+        )
+        db.add(order)
+        db.flush()
+        account = db.query(SellerPaymentAccount).filter_by(student_id="seller-1").one()
+        provider = db.query(PayoutProvider).filter_by(id=account.provider_id).one()
+        reference = f"ORDER-PAYOUT-{order.id}"
+        payout = main_module.PayoutTransaction(
+            student_id="seller-1",
+            payout_account_id=account.id,
+            provider_id=provider.id,
+            amount=Decimal("90.00"),
+            status="failed",
+            internal_reference=reference,
+            is_test_mode=True,
+            failure_reason="Chapa test transfer endpoint is unavailable.",
+        )
+        db.add(payout)
+        db.flush()
+        db.add(Transaction(
+            student_id="seller-1",
+            tx_id=reference,
+            type="Seller Payout",
+            amount=Decimal("-90.00"),
+            description=f"Seller payout for order #{order.id}",
+            status="Failed",
+        ))
+        db.commit()
+        payout_id = payout.id
+        order_id = order.id
+    monkeypatch.setattr(main_module, "get_chapa_mode", lambda: "test")
+
+    response = client.post(
+        f"/api/admin/payouts/{payout_id}/retry",
+        headers=_headers("admin"),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "completed"
+    assert response.json()["transaction_status"] == "Successful"
+    with session_factory() as db:
+        assert db.query(Order).filter_by(id=order_id).one().is_funds_released is True
+        assert db.query(main_module.PayoutTransaction).one().status == "completed"
 
 
 def test_reconciliation_expires_stale_unpaid_chapa_order(market, monkeypatch):
